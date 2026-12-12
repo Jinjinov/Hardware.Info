@@ -28,16 +28,23 @@ namespace Hardware.Info
                 RedirectStandardOutput = true
             };
 
-            // Untranslated output: tools such as lshw, aplay and lpstat translate their output into the user's language.
-            // If C.UTF-8 does not exist, the process falls back to the C locale, which is also untranslated.
-            processStartInfo.Environment["LC_ALL"] = "C.UTF-8";
+            // Tools such as lshw, aplay and lpstat translate their messages into the user's language, and some print numbers
+            // with the user's decimal separator. LC_MESSAGES and LC_NUMERIC set to C make both fixed, while LC_CTYPE stays
+            // the user's, so non-ASCII device names keep their characters. LC_ALL would override all three, so it is removed.
+            processStartInfo.Environment.Remove("LC_ALL");
+            processStartInfo.Environment["LC_MESSAGES"] = "C";
+            processStartInfo.Environment["LC_NUMERIC"] = "C";
 
             return Process.Start(processStartInfo);
         }
 
+        // How long to wait for the output pipe to close after the process exited or was killed.
+        private const int PipeCloseTimeoutMilliseconds = 5_000;
+
         /// <summary>
         /// Runs a process and returns its standard output, unchanged.
-        /// Returns an empty string if the process cannot be started or does not exit within the timeout.
+        /// A process that does not exit within the timeout is killed, and the output it wrote until then is returned.
+        /// Returns an empty string if the process cannot be started.
         /// </summary>
         internal string ReadProcessOutputRaw(string cmd, string args, int millisecondsTimeout = ProcessTimeoutMilliseconds)
         {
@@ -51,9 +58,11 @@ namespace Hardware.Info
                 Task<string> standardOutput = process.StandardOutput.ReadToEndAsync();
                 Task<string> standardError = process.StandardError.ReadToEndAsync();
 
-                if (!process.WaitForExit(millisecondsTimeout) || !standardOutput.Wait(millisecondsTimeout))
+                bool exited = process.WaitForExit(millisecondsTimeout);
+
+                if (!exited)
                 {
-                    _logger.LogWarning("Process did not exit within {timeout} ms: {cmd} {args}", millisecondsTimeout, cmd, args);
+                    _logger.LogWarning("Process did not exit within {timeout} ms, returning its partial output: {cmd} {args}", millisecondsTimeout, cmd, args);
 
                     try
                     {
@@ -63,11 +72,17 @@ namespace Hardware.Info
                     {
                         _logger.LogDebug(ex, "Failed to kill process: {cmd} {args}", cmd, args);
                     }
+                }
 
+                // Once the process is gone its pipe closes and reading finishes, unless a child process still holds the pipe open.
+                if (!standardOutput.Wait(exited ? millisecondsTimeout : PipeCloseTimeoutMilliseconds))
+                {
+                    _logger.LogWarning("Output pipe did not close: {cmd} {args}", cmd, args);
                     return string.Empty;
                 }
 
-                if (standardError.Wait(millisecondsTimeout) && !string.IsNullOrWhiteSpace(standardError.Result))
+                // stderr is only logged, so it never delays the result.
+                if (standardError.Wait(PipeCloseTimeoutMilliseconds) && !string.IsNullOrWhiteSpace(standardError.Result))
                 {
                     _logger.LogTrace("Process wrote to stderr: {cmd} {args}: {stderr}", cmd, args, standardError.Result);
                 }

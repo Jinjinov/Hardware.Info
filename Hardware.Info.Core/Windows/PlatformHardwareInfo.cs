@@ -225,6 +225,7 @@ namespace Hardware.Info.Windows
         private const uint ERROR_SUCCESS = 0;
         private const uint DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
         private const uint DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME = 4;
+        private const uint DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE = 1;
 
         private static string NormalizeDevicePath(string? path)
         {
@@ -320,7 +321,76 @@ namespace Hardware.Info.Windows
                 batteryList.Add(battery);
             }
 
+            FillFromBatteryDevices(batteryList);
+
             return batteryList;
+        }
+
+        // Win32_Battery reports this for EstimatedRunTime when the time is unknown, e.g. on AC power.
+        private const uint EstimatedRunTimeUnknown = 71582788;
+
+        /// <summary>
+        /// Fills the properties Win32_Battery left empty with what the battery devices report.
+        /// Win32_Battery and the battery devices are matched by order, so they are only combined when their counts match.
+        /// </summary>
+        private void FillFromBatteryDevices(List<Battery> batteryList)
+        {
+            List<BatteryDeviceInfo> devices;
+
+            try
+            {
+                devices = BatteryDevice.Query(_logger);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to query battery devices");
+                return;
+            }
+
+            if (batteryList.Count == 0)
+            {
+                foreach (BatteryDeviceInfo _ in devices)
+                    batteryList.Add(new Battery());
+            }
+
+            if (batteryList.Count != devices.Count)
+                return;
+
+            for (int i = 0; i < devices.Count; i++)
+            {
+                Battery battery = batteryList[i];
+                BatteryDeviceInfo device = devices[i];
+
+                // Relative capacities have no unit, so only their ratios are meaningful.
+                if (!device.RelativeCapacity)
+                {
+                    if (battery.DesignCapacity == 0)
+                        battery.DesignCapacity = device.DesignedCapacity;
+
+                    if (battery.FullChargeCapacity == 0)
+                        battery.FullChargeCapacity = device.FullChargedCapacity;
+                }
+
+                if (battery.EstimatedChargeRemaining == 0 && device.FullChargedCapacity > 0)
+                    battery.EstimatedChargeRemaining = (ushort)Math.Min(100ul, 100ul * device.Capacity / device.FullChargedCapacity);
+
+                if ((battery.EstimatedRunTime == 0 || battery.EstimatedRunTime == EstimatedRunTimeUnknown) && device.Discharging && device.EstimatedTimeSeconds.HasValue)
+                    battery.EstimatedRunTime = device.EstimatedTimeSeconds.Value / 60;
+
+                // Rate is in mW, capacities in mWh: mWh / mW = hours.
+                if (battery.TimeToFullCharge == 0 && device.Charging && !device.RelativeCapacity && device.Rate > 0 && device.FullChargedCapacity > device.Capacity)
+                    battery.TimeToFullCharge = (uint)(60ul * (device.FullChargedCapacity - device.Capacity) / (ulong)device.Rate.Value);
+
+                if (battery.BatteryStatus == 0)
+                {
+                    if (device.Charging)
+                        battery.BatteryStatus = 6; // Charging
+                    else if (device.Discharging)
+                        battery.BatteryStatus = device.Critical ? (ushort)5 : (ushort)1; // Critical, Discharging
+                    else if (device.PowerOnline)
+                        battery.BatteryStatus = 2; // On AC, not necessarily charging
+                }
+            }
         }
 
         public List<BIOS> GetBiosList()
@@ -680,7 +750,26 @@ namespace Hardware.Info.Windows
 
         public List<Monitor> GetMonitorList()
         {
-            List<Monitor> monitorList = new List<Monitor>();
+            List<KeyValuePair<string, Monitor>> monitors = GetMonitorsWithDeviceId();
+
+            Dictionary<string, Monitor> monitorByDeviceId = ToMonitorByDeviceId(monitors);
+
+            foreach (DisplayPath path in GetActiveDisplayPaths())
+            {
+                if (monitorByDeviceId.TryGetValue(path.MonitorPath, out Monitor? monitor))
+                    path.ApplyModeTo(monitor);
+            }
+
+            return monitors.Select(pair => pair.Value).ToList();
+        }
+
+        /// <summary>
+        /// Monitors from WMI, in enumeration order, each with its <c>Win32_PnPEntity.DeviceId</c>,
+        /// e.g. <c>DISPLAY\DEL4098\4&amp;1a2b3c4d&amp;0&amp;UID265</c>.
+        /// </summary>
+        private List<KeyValuePair<string, Monitor>> GetMonitorsWithDeviceId()
+        {
+            List<KeyValuePair<string, Monitor>> monitors = new List<KeyValuePair<string, Monitor>>();
 
             string win32PnpEntityQuery = "SELECT DeviceId FROM Win32_PnPEntity WHERE PNPClass='Monitor'";
 
@@ -722,7 +811,7 @@ namespace Hardware.Info.Windows
                         monitor.YearOfManufacture = GetPropertyValue<ushort>(wmiMonitorIdMo["YearOfManufacture"]);
                     }
 
-                    monitorList.Add(monitor);
+                    monitors.Add(new KeyValuePair<string, Monitor>(deviceId, monitor));
                 }
                 catch (Exception ex) //(ManagementException)
                 {
@@ -730,7 +819,112 @@ namespace Hardware.Info.Windows
                 }
             }
 
-            return monitorList;
+            return monitors;
+        }
+
+        private static Dictionary<string, Monitor> ToMonitorByDeviceId(List<KeyValuePair<string, Monitor>> monitors)
+        {
+            Dictionary<string, Monitor> monitorByDeviceId = new Dictionary<string, Monitor>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (KeyValuePair<string, Monitor> pair in monitors)
+            {
+                if (!string.IsNullOrEmpty(pair.Key))
+                    monitorByDeviceId[pair.Key] = pair.Value;
+            }
+
+            return monitorByDeviceId;
+        }
+
+        /// <summary>
+        /// One active display path from <c>QueryDisplayConfig</c>: which adapter drives which monitor, and in which mode.
+        /// </summary>
+        private class DisplayPath
+        {
+            /// <summary>Adapter device path, normalized to the form of <c>Win32_VideoController.PNPDeviceID</c>.</summary>
+            public string AdapterPath = string.Empty;
+
+            /// <summary>Monitor device path, normalized to the form of <c>Win32_PnPEntity.DeviceId</c>.</summary>
+            public string MonitorPath = string.Empty;
+
+            public uint Width;
+            public uint Height;
+            public uint RefreshRate;
+
+            public void ApplyModeTo(Monitor monitor)
+            {
+                monitor.CurrentHorizontalResolution = Width;
+                monitor.CurrentVerticalResolution = Height;
+                monitor.CurrentRefreshRate = RefreshRate;
+            }
+        }
+
+        /// <summary>
+        /// Active display paths. Empty when there is no interactive session, e.g. in a Windows service.
+        /// </summary>
+        private List<DisplayPath> GetActiveDisplayPaths()
+        {
+            List<DisplayPath> displayPaths = new List<DisplayPath>();
+
+            try
+            {
+                if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint numPaths, out uint numModes) != ERROR_SUCCESS)
+                    return displayPaths;
+
+                DISPLAYCONFIG_PATH_INFO[] paths = new DISPLAYCONFIG_PATH_INFO[numPaths];
+                DISPLAYCONFIG_MODE_INFO[] modes = new DISPLAYCONFIG_MODE_INFO[numModes];
+
+                if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref numPaths, paths, ref numModes, modes, IntPtr.Zero) != ERROR_SUCCESS)
+                    return displayPaths;
+
+                for (int i = 0; i < numPaths; i++)
+                {
+                    DISPLAYCONFIG_PATH_INFO path = paths[i];
+
+                    DISPLAYCONFIG_ADAPTER_NAME adapterReq = new DISPLAYCONFIG_ADAPTER_NAME();
+                    adapterReq.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
+                    adapterReq.header.size = (uint)Marshal.SizeOf<DISPLAYCONFIG_ADAPTER_NAME>();
+                    adapterReq.header.adapterId = path.targetInfo.adapterId;
+
+                    DISPLAYCONFIG_TARGET_DEVICE_NAME targetReq = new DISPLAYCONFIG_TARGET_DEVICE_NAME();
+                    targetReq.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+                    targetReq.header.size = (uint)Marshal.SizeOf<DISPLAYCONFIG_TARGET_DEVICE_NAME>();
+                    targetReq.header.adapterId = path.targetInfo.adapterId;
+                    targetReq.header.id = path.targetInfo.id;
+
+                    if (DisplayConfigGetDeviceInfo(ref adapterReq) != ERROR_SUCCESS)
+                        continue;
+                    if (DisplayConfigGetDeviceInfo(ref targetReq) != ERROR_SUCCESS)
+                        continue;
+
+                    DisplayPath displayPath = new DisplayPath
+                    {
+                        AdapterPath = NormalizeDevicePath(adapterReq.adapterDevicePath),
+                        MonitorPath = NormalizeDevicePath(targetReq.monitorDevicePath)
+                    };
+
+                    // The source mode is the desktop area the monitor shows, which is what Windows display settings call the resolution.
+                    uint modeIndex = path.sourceInfo.modeInfoIdx;
+
+                    if (modeIndex < numModes && modes[modeIndex].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+                    {
+                        displayPath.Width = modes[modeIndex].modeInfo[0];
+                        displayPath.Height = modes[modeIndex].modeInfo[1];
+                    }
+
+                    if (path.targetInfo.refreshRateDenominator != 0)
+                    {
+                        displayPath.RefreshRate = (uint)Math.Round((double)path.targetInfo.refreshRateNumerator / path.targetInfo.refreshRateDenominator);
+                    }
+
+                    displayPaths.Add(displayPath);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to query the display configuration");
+            }
+
+            return displayPaths;
         }
 
         public List<Motherboard> GetMotherboardList()
@@ -969,95 +1163,17 @@ namespace Hardware.Info.Windows
             if (!refreshMonitorList)
                 return videoControllerList;
 
-            Dictionary<string, Monitor> monitorByDeviceId = new Dictionary<string, Monitor>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, Monitor> monitorByDeviceId = ToMonitorByDeviceId(GetMonitorsWithDeviceId());
 
-            string win32PnpEntityQuery = "SELECT DeviceId FROM Win32_PnPEntity WHERE PNPClass='Monitor'";
-
-            foreach (IWmiPropertySource pnpMo in _wmiQueryProvider.Query(_managementScope, win32PnpEntityQuery))
+            foreach (DisplayPath path in GetActiveDisplayPaths())
             {
-                string deviceId = string.Empty;
-
-                try
-                {
-                    deviceId = GetPropertyString(pnpMo["DeviceId"]);
-
-                    if (string.IsNullOrEmpty(deviceId))
-                        continue;
-
-                    string desktopQuery = $"SELECT Caption, Description, MonitorManufacturer, MonitorType, Name, PixelsPerXLogicalInch, PixelsPerYLogicalInch FROM Win32_DesktopMonitor WHERE PNPDeviceId='{deviceId}'".Replace(@"\", @"\\");
-                    string wmiIdQuery   = $"SELECT Active, ProductCodeID, SerialNumberID, ManufacturerName, UserFriendlyName, WeekOfManufacture, YearOfManufacture FROM WmiMonitorID WHERE InstanceName LIKE '{deviceId}%'".Replace(@"\", "_");
-
-                    IWmiPropertySource? desktopMo = _wmiQueryProvider.Query(_managementScope, desktopQuery).FirstOrDefault();
-                    IWmiPropertySource? wmiIdMo = _wmiQueryProvider.Query(_managementScopeWmi, wmiIdQuery).FirstOrDefault();
-
-                    Monitor monitor = new Monitor();
-
-                    if (desktopMo != null)
-                    {
-                        monitor.Caption = GetPropertyString(desktopMo["Caption"]);
-                        monitor.Description = GetPropertyString(desktopMo["Description"]);
-                        monitor.MonitorManufacturer = GetPropertyString(desktopMo["MonitorManufacturer"]);
-                        monitor.MonitorType = GetPropertyString(desktopMo["MonitorType"]);
-                        monitor.Name = GetPropertyString(desktopMo["Name"]);
-                        monitor.PixelsPerXLogicalInch = GetPropertyValue<uint>(desktopMo["PixelsPerXLogicalInch"]);
-                        monitor.PixelsPerYLogicalInch = GetPropertyValue<uint>(desktopMo["PixelsPerYLogicalInch"]);
-                    }
-
-                    if (wmiIdMo != null)
-                    {
-                        monitor.Active = GetPropertyValue<bool>(wmiIdMo["Active"]);
-                        monitor.ProductCodeID = GetStringFromUInt16Array(GetPropertyArray<ushort>(wmiIdMo["ProductCodeID"]));
-                        monitor.UserFriendlyName = GetStringFromUInt16Array(GetPropertyArray<ushort>(wmiIdMo["UserFriendlyName"]));
-                        monitor.SerialNumberID = GetStringFromUInt16Array(GetPropertyArray<ushort>(wmiIdMo["SerialNumberID"]));
-                        monitor.ManufacturerName = GetStringFromUInt16Array(GetPropertyArray<ushort>(wmiIdMo["ManufacturerName"]));
-                        monitor.WeekOfManufacture = GetPropertyValue<byte>(wmiIdMo["WeekOfManufacture"]);
-                        monitor.YearOfManufacture = GetPropertyValue<ushort>(wmiIdMo["YearOfManufacture"]);
-                    }
-
-                    monitorByDeviceId[deviceId] = monitor;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to query monitor details for device: {deviceId}", deviceId);
-                }
-            }
-
-            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint numPaths, out uint numModes) != ERROR_SUCCESS)
-                return videoControllerList;
-
-            DISPLAYCONFIG_PATH_INFO[] paths = new DISPLAYCONFIG_PATH_INFO[numPaths];
-            DISPLAYCONFIG_MODE_INFO[] modes = new DISPLAYCONFIG_MODE_INFO[numModes];
-
-            if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref numPaths, paths, ref numModes, modes, IntPtr.Zero) != ERROR_SUCCESS)
-                return videoControllerList;
-
-            foreach (DISPLAYCONFIG_PATH_INFO path in paths)
-            {
-                DISPLAYCONFIG_ADAPTER_NAME adapterReq = new DISPLAYCONFIG_ADAPTER_NAME();
-                adapterReq.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
-                adapterReq.header.size = (uint)Marshal.SizeOf<DISPLAYCONFIG_ADAPTER_NAME>();
-                adapterReq.header.adapterId = path.targetInfo.adapterId;
-
-                DISPLAYCONFIG_TARGET_DEVICE_NAME targetReq = new DISPLAYCONFIG_TARGET_DEVICE_NAME();
-                targetReq.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
-                targetReq.header.size = (uint)Marshal.SizeOf<DISPLAYCONFIG_TARGET_DEVICE_NAME>();
-                targetReq.header.adapterId = path.targetInfo.adapterId;
-                targetReq.header.id = path.targetInfo.id;
-
-                if (DisplayConfigGetDeviceInfo(ref adapterReq) != ERROR_SUCCESS)
-                    continue;
-                if (DisplayConfigGetDeviceInfo(ref targetReq) != ERROR_SUCCESS)
+                if (!monitorByDeviceId.TryGetValue(path.MonitorPath, out Monitor? monitor))
                     continue;
 
-                string adapterPath = NormalizeDevicePath(adapterReq.adapterDevicePath);
-                string monitorPath = NormalizeDevicePath(targetReq.monitorDevicePath);
+                path.ApplyModeTo(monitor);
 
-                if (!gpuByPnpId.TryGetValue(adapterPath, out VideoController? gpu))
-                    continue;
-                if (!monitorByDeviceId.TryGetValue(monitorPath, out Monitor? monitor))
-                    continue;
-
-                gpu.MonitorList.Add(monitor);
+                if (gpuByPnpId.TryGetValue(path.AdapterPath, out VideoController? gpu))
+                    gpu.MonitorList.Add(monitor);
             }
 
             return videoControllerList;

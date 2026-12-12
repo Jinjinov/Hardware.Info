@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Net;
@@ -146,51 +145,6 @@ namespace Hardware.Info.Mac
         }
         /**/
 
-        private bool StartProcess(string fileName, string arguments, Action<string> output, Action<string> error, int millisecondsTimeout = 60 * 1000)
-        {
-            using Process process = new Process();
-
-            process.StartInfo.FileName = fileName;
-            process.StartInfo.Arguments = arguments;
-            process.StartInfo.CreateNoWindow = true;
-            process.StartInfo.UseShellExecute = false;
-            process.StartInfo.RedirectStandardOutput = true;
-            process.StartInfo.RedirectStandardError = true;
-
-            using AutoResetEvent outputWaitHandle = new AutoResetEvent(false);
-            using AutoResetEvent errorWaitHandle = new AutoResetEvent(false);
-
-            process.OutputDataReceived += (sender, e) =>
-            {
-                if (e.Data == null)
-                {
-                    outputWaitHandle.Set();
-                }
-                else
-                {
-                    output.Invoke(e.Data);
-                }
-            };
-            process.ErrorDataReceived += (sender, e) =>
-            {
-                if (e.Data == null)
-                {
-                    errorWaitHandle.Set();
-                }
-                else
-                {
-                    error.Invoke(e.Data);
-                }
-            };
-
-            process.Start();
-
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            return process.WaitForExit(millisecondsTimeout) && outputWaitHandle.WaitOne(millisecondsTimeout) && errorWaitHandle.WaitOne(millisecondsTimeout);
-        }
-
         public MemoryStatus GetMemoryStatus()
         {
             IntPtr SizeOfLineSize = (IntPtr)IntPtr.Size;
@@ -257,7 +211,7 @@ namespace Hardware.Info.Mac
             bool fullyCharged = false;
             bool isCharging = false;
 
-            StartProcess("system_profiler", "SPPowerDataType",
+            ReadProcessOutputLines("system_profiler", "SPPowerDataType",
                 standardOutput =>
                 {
                     string line = standardOutput.Trim();
@@ -275,8 +229,7 @@ namespace Hardware.Info.Mac
                     {
                         isCharging = line.EndsWith("Yes");
                     }
-                },
-                standardError => { });
+                });
 
             battery.BatteryStatus = fullyCharged ? (ushort)3 : isCharging ? (ushort)6 : (ushort)1;
 
@@ -294,15 +247,14 @@ namespace Hardware.Info.Mac
                 Manufacturer = "Apple Inc."
             };
 
-            StartProcess("system_profiler", "SPHardwareDataType",
+            ReadProcessOutputLines("system_profiler", "SPHardwareDataType",
                 standardOutput =>
                 {
                     string line = standardOutput.Trim();
 
                     if (line.StartsWith("System Firmware Version: "))
                         bios.Version = line.Replace("System Firmware Version: ", string.Empty);
-                },
-                standardError => { });
+                });
 
             biosList.Add(bios);
 
@@ -318,7 +270,7 @@ namespace Hardware.Info.Mac
                 Vendor = "Apple"
             };
 
-            StartProcess("system_profiler", "SPHardwareDataType",
+            ReadProcessOutputLines("system_profiler", "SPHardwareDataType",
                 standardOutput =>
                 {
                     string line = standardOutput.Trim();
@@ -348,8 +300,7 @@ namespace Hardware.Info.Mac
                     {
                         computerSystem.Version = line.Replace("System Firmware Version: ", string.Empty);
                     }
-                },
-                standardError => { });
+                });
 
             computerSystemList.Add(computerSystem);
 
@@ -529,7 +480,7 @@ namespace Hardware.Info.Mac
                 inPhysicalDriveSection = false;
             }
 
-            StartProcess("system_profiler", "SPStorageDataType",
+            ReadProcessOutputLines("system_profiler", "SPStorageDataType",
                 standardOutput =>
                 {
                     int spaceCount = standardOutput.TakeWhile(c => c == ' ').Count();
@@ -596,8 +547,7 @@ namespace Hardware.Info.Mac
                         else if (line.StartsWith("Volume UUID: "))
                             currentVolume.VolumeSerialNumber = line.Replace("Volume UUID: ", string.Empty);
                     }
-                },
-                standardError => { });
+                });
 
             CommitCurrentVolume();
 
@@ -614,7 +564,7 @@ namespace Hardware.Info.Mac
         {
             List<Keyboard> keyboardList = new List<Keyboard>();
 
-            StartProcess("system_profiler", "SPUSBDataType",
+            ReadProcessOutputLines("system_profiler", "SPUSBDataType",
                 standardOutput =>
                 {
                     string line = standardOutput.Trim();
@@ -636,8 +586,7 @@ namespace Hardware.Info.Mac
                             });
                         }
                     }
-                },
-                standardError => { });
+                });
 
             string btDeviceName = string.Empty;
             bool btIsKeyboard = false;
@@ -658,7 +607,7 @@ namespace Hardware.Info.Mac
                 btIsKeyboard = false;
             }
 
-            StartProcess("system_profiler", "SPBluetoothDataType",
+            ReadProcessOutputLines("system_profiler", "SPBluetoothDataType",
                 standardOutput =>
                 {
                     string line = standardOutput.Trim();
@@ -675,8 +624,7 @@ namespace Hardware.Info.Mac
                     {
                         btIsKeyboard = true;
                     }
-                },
-                standardError => { });
+                });
 
             CommitBtKeyboard();
 
@@ -689,7 +637,7 @@ namespace Hardware.Info.Mac
 
             Memory? memory = null;
 
-            StartProcess("system_profiler", "SPMemoryDataType",
+            ReadProcessOutputLines("system_profiler", "SPMemoryDataType",
                 standardOutput =>
                 {
                     string line = standardOutput.Trim();
@@ -757,8 +705,7 @@ namespace Hardware.Info.Mac
                             memory.SerialNumber = line.Replace("Serial Number: ", string.Empty);
                         }
                     }
-                },
-                standardError => { });
+                });
 
             if (memory != null)
                 memoryList.Add(memory);
@@ -784,7 +731,7 @@ namespace Hardware.Info.Mac
             //width = CGDisplayPixelsWide(mainDisplayId);
             //height = CGDisplayPixelsHigh(mainDisplayId);
 
-            StartProcess("system_profiler", "SPDisplaysDataType",
+            ReadProcessOutputLines("system_profiler", "SPDisplaysDataType",
                 standardOutput =>
                 {
                     int spaceCount = standardOutput.TakeWhile(c => c == ' ').Count();
@@ -851,8 +798,7 @@ namespace Hardware.Info.Mac
                             monitor.Active = true;
                         }
                     }
-                },
-                standardError => { });
+                });
 
             if (monitor != null)
                 monitorList.Add(monitor);
@@ -869,7 +815,7 @@ namespace Hardware.Info.Mac
                 Manufacturer = "Apple Inc."
             };
 
-            StartProcess("system_profiler", "SPHardwareDataType",
+            ReadProcessOutputLines("system_profiler", "SPHardwareDataType",
                 standardOutput =>
                 {
                     string line = standardOutput.Trim();
@@ -878,8 +824,7 @@ namespace Hardware.Info.Mac
                         motherboard.Product = line.Replace("Model Identifier: ", string.Empty);
                     else if (line.StartsWith("Serial Number (system): "))
                         motherboard.SerialNumber = line.Replace("Serial Number (system): ", string.Empty);
-                },
-                standardError => { });
+                });
 
             motherboardList.Add(motherboard);
 
@@ -900,7 +845,7 @@ namespace Hardware.Info.Mac
                 currentMouse = null;
             }
 
-            StartProcess("system_profiler", "SPUSBDataType",
+            ReadProcessOutputLines("system_profiler", "SPUSBDataType",
                 standardOutput =>
                 {
                     string line = standardOutput.Trim();
@@ -931,8 +876,7 @@ namespace Hardware.Info.Mac
                     {
                         currentMouse.Manufacturer = line.Replace("Manufacturer: ", string.Empty);
                     }
-                },
-                standardError => { });
+                });
 
             CommitUsbMouse();
 
@@ -955,7 +899,7 @@ namespace Hardware.Info.Mac
                 btIsMouse = false;
             }
 
-            StartProcess("system_profiler", "SPBluetoothDataType",
+            ReadProcessOutputLines("system_profiler", "SPBluetoothDataType",
                 standardOutput =>
                 {
                     string line = standardOutput.Trim();
@@ -974,8 +918,7 @@ namespace Hardware.Info.Mac
                     {
                         btIsMouse = true;
                     }
-                },
-                standardError => { });
+                });
 
             CommitBtMouse();
 
@@ -1028,7 +971,7 @@ namespace Hardware.Info.Mac
                 }
             }
 
-            StartProcess("system_profiler", "SPNetworkDataType",
+            ReadProcessOutputLines("system_profiler", "SPNetworkDataType",
                 standardOutput =>
                 {
                     int spaceCount = standardOutput.TakeWhile(c => c == ' ').Count();
@@ -1082,8 +1025,7 @@ namespace Hardware.Info.Mac
                             dhcpServer = line.Replace("Server Identifier: ", string.Empty);
                         }
                     }
-                },
-                standardError => { });
+                });
 
             CommitService();
 
@@ -1138,7 +1080,7 @@ namespace Hardware.Info.Mac
 
             Printer? printer = null;
 
-            StartProcess("system_profiler", "SPPrintersDataType",
+            ReadProcessOutputLines("system_profiler", "SPPrintersDataType",
                 standardOutput =>
                 {
                     int spaceCount = standardOutput.TakeWhile(c => c == ' ').Count();
@@ -1169,8 +1111,7 @@ namespace Hardware.Info.Mac
                         else if (line == "Shared: Yes")
                             printer.Shared = true;
                     }
-                },
-                standardError => { });
+                });
 
             if (printer != null)
                 printerList.Add(printer);
@@ -1223,7 +1164,7 @@ namespace Hardware.Info.Mac
             bool inDevicesSection = false;
             SoundDevice? soundDevice = null;
 
-            StartProcess("system_profiler", "SPAudioDataType",
+            ReadProcessOutputLines("system_profiler", "SPAudioDataType",
                 standardOutput =>
                 {
                     string line = standardOutput.Trim();
@@ -1259,15 +1200,14 @@ namespace Hardware.Info.Mac
                     {
                         soundDevice.Manufacturer = line.Replace("Manufacturer: ", string.Empty);
                     }
-                },
-                standardError => { });
+                });
 
             if (soundDevice != null)
                 soundDeviceList.Add(soundDevice);
 
             if (soundDeviceList.Count == 0)
             {
-                StartProcess("system_profiler", "SPHardwareDataType",
+                ReadProcessOutputLines("system_profiler", "SPHardwareDataType",
                     standardOutput =>
                     {
                         string line = standardOutput.Trim();
@@ -1285,8 +1225,7 @@ namespace Hardware.Info.Mac
                                 Manufacturer = "Apple Inc."
                             });
                         }
-                    },
-                    standardError => { });
+                    });
             }
 
             return soundDeviceList;
@@ -1304,7 +1243,7 @@ namespace Hardware.Info.Mac
 
             // https://developer.apple.com/documentation/iokit/iographicslib_h
 
-            StartProcess("system_profiler", "SPDisplaysDataType",
+            ReadProcessOutputLines("system_profiler", "SPDisplaysDataType",
                 standardOutput =>
                 {
                     int spaceCount = standardOutput.TakeWhile(c => c == ' ').Count();
@@ -1465,8 +1404,7 @@ namespace Hardware.Info.Mac
                             }
                         }
                     }
-                },
-                standardError => { });
+                });
 
             if (refreshMonitorList && monitor != null && videoController != null)
                 videoController.MonitorList.Add(monitor);

@@ -242,7 +242,7 @@ namespace Hardware.Info.Linux
                 match = cpuSpeedRegex.Match(line);
                 if (match.Success && match.Groups.Count > 1)
                 {
-                    if (double.TryParse(match.Groups[1].Value, out double currentClockSpeed))
+                    if (double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double currentClockSpeed))
                         processor.CpuMhz = (uint)currentClockSpeed;
                     continue;
                 }
@@ -1909,7 +1909,7 @@ namespace Hardware.Info.Linux
 
                         string refreshRate = currentMode[1].Trim('*', '+');
 
-                        if (double.TryParse(refreshRate, out double rr))
+                        if (double.TryParse(refreshRate, NumberStyles.Float, CultureInfo.InvariantCulture, out double rr))
                         {
                             currentRefreshRate = (uint)Math.Round(rr);
                         }

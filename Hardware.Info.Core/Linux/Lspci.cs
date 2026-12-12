@@ -26,6 +26,9 @@ namespace Hardware.Info.Linux
 
         /// <summary>Numeric device from <c>-nn</c> output; empty without <c>-nn</c>.</summary>
         public string DeviceId = string.Empty;
+
+        /// <summary>Revision from the <c>-rXX</c> field, e.g. <c>a1</c>; empty when lspci leaves it out (revision 0).</summary>
+        public string Revision = string.Empty;
     }
 
     /// <summary>
@@ -51,6 +54,7 @@ namespace Hardware.Info.Linux
 
                 List<string> quoted = new List<string>();
                 string slot = string.Empty;
+                string revision = string.Empty;
                 int i = 0;
 
                 while (i < line.Length)
@@ -70,16 +74,20 @@ namespace Hardware.Info.Linux
                         while (i < line.Length && line[i] != ' ')
                             i++;
 
-                        // The first unquoted token is the slot; later ones are the -r and -p options.
+                        string token = line.Substring(start, i - start);
+
+                        // The first unquoted token is the slot; later ones are the -r (revision) and -p (programming interface) options.
                         if (slot.Length == 0 && quoted.Count == 0)
-                            slot = line.Substring(start, i - start);
+                            slot = token;
+                        else if (token.StartsWith("-r", StringComparison.Ordinal))
+                            revision = token.Substring(2);
                     }
                 }
 
                 if (slot.Length == 0 || quoted.Count < 3)
                     continue;
 
-                PciDevice device = new PciDevice { Slot = slot };
+                PciDevice device = new PciDevice { Slot = slot, Revision = revision };
 
                 (device.Class, device.ClassId) = SplitId(quoted[0]);
                 (device.Vendor, device.VendorId) = SplitId(quoted[1]);

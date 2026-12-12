@@ -5,6 +5,7 @@ using System.IO;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -55,7 +56,9 @@ namespace Hardware.Info
                 process.StandardInput.Close();
 
                 // Both pipes are read while the process runs: a process that fills a pipe nobody reads blocks forever.
-                Task<string> standardOutput = process.StandardOutput.ReadToEndAsync();
+                // stdout is collected as it arrives, so the output written so far can be returned even if the pipe never closes.
+                StringBuilder output = new StringBuilder();
+                Task standardOutput = ReadAllAsync(process.StandardOutput, output);
                 Task<string> standardError = process.StandardError.ReadToEndAsync();
 
                 bool exited = process.WaitForExit(millisecondsTimeout);
@@ -75,10 +78,13 @@ namespace Hardware.Info
                 }
 
                 // Once the process is gone its pipe closes and reading finishes, unless a child process still holds the pipe open.
+                // Kill only ends the process itself (netstandard2.0 has no Kill(entireProcessTree)), so a child can outlive it.
                 if (!standardOutput.Wait(exited ? millisecondsTimeout : PipeCloseTimeoutMilliseconds))
                 {
-                    _logger.LogWarning("Output pipe did not close: {cmd} {args}", cmd, args);
-                    return string.Empty;
+                    _logger.LogWarning("Output pipe did not close, returning the output read so far: {cmd} {args}", cmd, args);
+
+                    lock (output)
+                        return output.ToString();
                 }
 
                 // stderr is only logged, so it never delays the result.
@@ -87,12 +93,25 @@ namespace Hardware.Info
                     _logger.LogTrace("Process wrote to stderr: {cmd} {args}: {stderr}", cmd, args, standardError.Result);
                 }
 
-                return standardOutput.Result;
+                lock (output)
+                    return output.ToString();
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to read process output: {cmd} {args}", cmd, args);
                 return string.Empty;
+            }
+        }
+
+        private static async Task ReadAllAsync(StreamReader reader, StringBuilder output)
+        {
+            char[] buffer = new char[4096];
+            int count;
+
+            while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+            {
+                lock (output)
+                    output.Append(buffer, 0, count);
             }
         }
 
@@ -199,6 +218,25 @@ namespace Hardware.Info
 
             Partition partition = new Partition();
 
+            foreach ((Volume volume, DriveInfo _) in GetVolumeList())
+            {
+                partition.VolumeList.Add(volume);
+            }
+
+            drive.PartitionList.Add(partition);
+
+            driveList.Add(drive);
+
+            return driveList;
+        }
+
+        /// <summary>
+        /// Returns a volume for every mounted file system, with the <see cref="DriveInfo"/> it came from.
+        /// </summary>
+        internal List<(Volume Volume, DriveInfo DriveInfo)> GetVolumeList()
+        {
+            List<(Volume, DriveInfo)> volumeList = new List<(Volume, DriveInfo)>();
+
             foreach (DriveInfo driveInfo in DriveInfo.GetDrives())
             {
                 string driveName = string.Empty;
@@ -218,7 +256,7 @@ namespace Hardware.Info
                         VolumeName = driveInfo.VolumeLabel
                     };
 
-                    partition.VolumeList.Add(volume);
+                    volumeList.Add((volume, driveInfo));
                 }
                 catch (UnauthorizedAccessException ex)
                 {
@@ -226,11 +264,7 @@ namespace Hardware.Info
                 }
             }
 
-            drive.PartitionList.Add(partition);
-
-            driveList.Add(drive);
-
-            return driveList;
+            return volumeList;
         }
 
         public virtual List<NetworkAdapter> GetNetworkAdapterList(bool includeBytesPersec = true, bool includeNetworkAdapterConfiguration = true, int millisecondsDelayBetweenTwoMeasurements = 1000)

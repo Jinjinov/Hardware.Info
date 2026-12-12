@@ -130,7 +130,16 @@ namespace Hardware.Info.Linux
 
                     // PCI IDs are always 4 hex digits; names can contain brackets too, e.g. "TU117 [GeForce GTX 1650]".
                     if (id.Length == 4 && IsHex(id))
-                        return (text.Substring(0, open), id);
+                    {
+                        string name = text.Substring(0, open);
+
+                        // A name missing from pci.ids is printed as a placeholder word and the ID: "Device 10fa" without -nn,
+                        // "Device [10fa]" with it. Keep the ID in the name, so the name is the same with and without -nn.
+                        if (name == "Device" || name == "Vendor" || name == "Class")
+                            name = $"{name} {id}";
+
+                        return (name, id);
+                    }
                 }
             }
 

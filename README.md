@@ -315,8 +315,8 @@ When `refreshMonitorList` is `false` `VideoController.MonitorList` is empty and 
     - Fixed external commands in Linux and macOS if the system language isn't English
     - Added `CurrentHorizontalResolution`, `CurrentVerticalResolution`, `CurrentRefreshRate` in `Monitor` in Windows
     - Added `Battery` capacities in Windows if WMI doesn't have them
-    - Added partitions, disk size, serial number and firmware in `GetDriveList` in Linux and macOS, without root
-    - Added memory module details in Linux, without root
+    - Added partitions, disk size, serial number and firmware in `GetDriveList` in Linux and macOS
+    - Added memory module details in Linux
     - Added network printers and `Default`, `Network`, `Shared` in `Printer` in Linux
     - Added `AdapterRAM` in `VideoController`, `AdapterType` and `Manufacturer` in `NetworkAdapter`, `MaxClockSpeed`, `Caption` and `Description` in `CPU`, `BatteryStatus` in `Battery`, page file in `MemoryStatus` in Linux
     - Added available memory, swap and page file in `MemoryStatus`, usage and core list in `CPU`, `SerialNumber` in `BIOS`, manufacturer, product code and date in `Monitor` in macOS

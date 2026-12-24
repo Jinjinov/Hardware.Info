@@ -256,46 +256,47 @@ When `refreshMonitorList` is `false` `VideoController.MonitorList` is empty and 
 |     RefreshSoundDeviceList |     3,608,577.5 ns |     68,688.62 ns |     73,496.06 ns |
 | RefreshVideoControllerList |    11,568,549.2 ns |     54,666.07 ns |     48,460.05 ns |
 
-### Windows 10 (AMD Ryzen 5 5600G, 32 GB RAM):
-
-|                     Method |                 Mean |               Error |              StdDev |
-|--------------------------- |---------------------:|--------------------:|--------------------:|
-|     RefreshOperatingSystem |             2.946 ns |           0.0052 ns |           0.0047 ns |
-|        RefreshMemoryStatus |           460.552 ns |           4.4810 ns |           3.9723 ns |
-|         RefreshBatteryList |     1,624,392.057 ns |      22,526.9314 ns |      21,071.7057 ns |
-|            RefreshBIOSList |     1,785,673.828 ns |       8,812.8115 ns |       8,243.5094 ns |
-|             RefreshCPUList | 1,964,995,539.000 ns | 171,465,934.5051 ns | 505,571,176.5574 ns |
-|           RefreshDriveList |    62,452,668.148 ns |     342,662.0413 ns |     320,526.2860 ns |
-|        RefreshKeyboardList |     4,303,528.516 ns |      47,355.1733 ns |      41,979.1277 ns |
-|          RefreshMemoryList |     1,926,931.367 ns |      19,754.4179 ns |      18,478.2948 ns |
-|         RefreshMonitorList |     3,884,362.370 ns |      29,422.1438 ns |      27,521.4916 ns |
-|     RefreshMotherboardList |     1,782,235.664 ns |      12,974.2296 ns |      12,136.1024 ns |
-|           RefreshMouseList |     4,700,086.615 ns |      44,435.0631 ns |      41,564.5856 ns |
-|  RefreshNetworkAdapterList |   945,004,493.333 ns |   8,568,978.4607 ns |   8,015,427.7687 ns |
-|         RefreshPrinterList |    48,126,103.030 ns |     729,958.0933 ns |     682,803.2534 ns |
-|     RefreshSoundDeviceList |     4,154,082.924 ns |      46,922.5501 ns |      41,595.6184 ns |
-| RefreshVideoControllerList |     8,784,372.500 ns |     125,080.5212 ns |     117,000.3971 ns |
-
-### Hardware.Info.Aot - Windows 10 (AMD Ryzen 5 5600G, 32 GB RAM):
+### Windows 10 (AMD Ryzen 5 5600G, 64 GB RAM):
 
 | Method                     | Mean               | Error             | StdDev            |
 |--------------------------- |-------------------:|------------------:|------------------:|
-| RefreshOperatingSystem     |           2.043 ns |         0.0106 ns |         0.0089 ns |
-| RefreshMemoryStatus        |         747.059 ns |         4.0881 ns |         3.6240 ns |
-| RefreshBatteryList         |     769,294.056 ns |     7,804.1659 ns |     7,300.0216 ns |
-| RefreshBIOSList            |     914,615.137 ns |     2,764.7719 ns |     2,586.1694 ns |
-| RefreshComputerSystemList  |     867,441.380 ns |     4,910.2677 ns |     4,593.0674 ns |
-| RefreshCPUList             | 547,666,150.000 ns | 3,834,134.5804 ns | 2,993,440.0817 ns |
-| RefreshDriveList           |  50,255,102.424 ns |   267,606.2273 ns |   250,319.0311 ns |
-| RefreshKeyboardList        |   3,576,457.729 ns |    13,472.4649 ns |    11,942.9892 ns |
-| RefreshMemoryList          |     975,401.730 ns |     6,965.8030 ns |     6,175.0029 ns |
-| RefreshMonitorList         |  13,044,668.229 ns |    69,062.1913 ns |    64,600.8166 ns |
-| RefreshMotherboardList     |     826,633.952 ns |     7,396.2197 ns |     6,918.4285 ns |
-| RefreshMouseList           |   3,956,703.385 ns |    18,345.2371 ns |    17,160.1462 ns |
-| RefreshNetworkAdapterList  | 964,918,471.429 ns | 8,276,711.3481 ns | 7,337,089.0269 ns |
-| RefreshPrinterList         |  40,490,665.385 ns |   240,725.9111 ns |   201,017.0383 ns |
-| RefreshSoundDeviceList     |   2,433,603.828 ns |     8,374.9648 ns |     7,833.9473 ns |
-| RefreshVideoControllerList |   7,884,823.398 ns |   392,809.5101 ns | 1,158,207.7031 ns |
+| RefreshOperatingSystem     |           2.046 ns |         0.0307 ns |         0.0272 ns |
+| RefreshMemoryStatus        |         469.680 ns |         4.0498 ns |         3.7882 ns |
+| RefreshBatteryList         |   1,777,491.817 ns |    35,152.1973 ns |    51,525.6350 ns |
+| RefreshBIOSList            |   1,852,422.626 ns |    18,993.7977 ns |    15,860.6813 ns |
+| RefreshComputerSystemList  |   1,820,464.681 ns |    19,044.7535 ns |    14,868.8908 ns |
+| RefreshCPUList             | 555,111,080.000 ns | 1,847,327.7564 ns | 1,727,991.5295 ns |
+| RefreshDriveList           |  89,599,241.026 ns | 1,102,661.3996 ns |   920,772.2084 ns |
+| RefreshKeyboardList        |   4,429,312.620 ns |    68,401.8608 ns |    57,118.6517 ns |
+| RefreshMemoryList          |   2,036,883.952 ns |    11,312.9592 ns |     8,832.4144 ns |
+| RefreshMonitorList         |  18,092,150.260 ns |    74,986.1106 ns |    58,544.2228 ns |
+| RefreshMotherboardList     |   1,759,256.820 ns |     6,461.0223 ns |     5,044.3413 ns |
+| RefreshMouseList           |   4,785,541.146 ns |    20,806.7050 ns |    16,244.5066 ns |
+| RefreshNetworkAdapterList  | 330,524,628.571 ns | 2,777,963.8563 ns | 2,462,592.6011 ns |
+| RefreshPrinterList         |  39,180,143.056 ns |   595,540.7830 ns |   464,959.0704 ns |
+| RefreshSoundDeviceList     |   4,403,473.858 ns |    17,233.7442 ns |    14,390.9570 ns |
+| RefreshVideoControllerList |  32,073,261.979 ns |   155,126.1169 ns |   121,112.2683 ns |
+
+### Hardware.Info.Aot - Windows 10 (AMD Ryzen 5 5600G, 64 GB RAM):
+
+| Method                     | Mean                 | Error               | StdDev              |
+|--------------------------- |---------------------:|--------------------:|--------------------:|
+| RefreshOperatingSystem     |             2.048 ns |           0.0238 ns |           0.0211 ns |
+| RefreshMemoryStatus        |           471.288 ns |           2.8719 ns |           2.6864 ns |
+| RefreshBatteryList         |       819,240.332 ns |       1,780.1353 ns |       1,389.8126 ns |
+| RefreshBIOSList            |       912,030.371 ns |       1,461.6012 ns |       1,220.5032 ns |
+| RefreshComputerSystemList  |       893,696.834 ns |       8,456.3126 ns |       6,602.1327 ns |
+| RefreshCPUList             | 1,114,365,933.000 ns | 173,982,398.1829 ns | 512,991,026.4887 ns |
+| RefreshDriveList           |    70,272,822.917 ns |     151,916.8330 ns |     118,606.6705 ns |
+| RefreshKeyboardList        |     3,394,814.746 ns |      14,058.9911 ns |      10,976.3355 ns |
+| RefreshMemoryList          |     1,033,507.975 ns |       3,724.6362 ns |       2,907.9509 ns |
+| RefreshMonitorList         |    15,452,833.073 ns |      80,912.7706 ns |      63,171.3691 ns |
+| RefreshMotherboardList     |       843,435.938 ns |       7,782.6893 ns |       6,076.2119 ns |
+| RefreshMouseList           |     3,759,108.529 ns |      10,990.9585 ns |       8,581.0174 ns |
+| RefreshNetworkAdapterList  |   331,634,007.692 ns |   1,436,539.9363 ns |   1,199,575.9080 ns |
+| RefreshPrinterList         |    38,118,072.781 ns |     552,711.2082 ns |     461,538.8913 ns |
+| RefreshSoundDeviceList     |     3,380,584.766 ns |      18,472.3339 ns |      15,425.2354 ns |
+| RefreshVideoControllerList |    27,457,169.271 ns |     281,150.7668 ns |     219,504.0254 ns |
 
 ## Version history:
 

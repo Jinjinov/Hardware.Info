@@ -93,8 +93,13 @@ namespace Hardware.Info.Test
             foreach (var hardware in hardwareInfo.SoundDeviceList)
                 Console.WriteLine(hardware);
 
-            foreach (var hardware in hardwareInfo.VideoControllerList)
-                Console.WriteLine(hardware);
+            foreach (var videoController in hardwareInfo.VideoControllerList)
+            {
+                Console.WriteLine(videoController);
+
+                foreach (var monitor in videoController.MonitorList)
+                    Console.WriteLine(monitor);
+            }
 
             foreach (var address in HardwareInfo.GetLocalIPv4Addresses(NetworkInterfaceType.Ethernet, OperationalStatus.Up))
                 Console.WriteLine(address);

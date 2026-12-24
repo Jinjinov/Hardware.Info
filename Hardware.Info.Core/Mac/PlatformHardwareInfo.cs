@@ -1,11 +1,12 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
-using System.Net;
 using System.Runtime.InteropServices;
-using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -42,6 +43,20 @@ namespace Hardware.Info.Mac
 
         [DllImport("libc")]
         static extern int sysctlbyname(string name, out IntPtr oldp, ref IntPtr oldlenp, IntPtr newp, IntPtr newlen);
+
+        [DllImport("libc")]
+        static extern int sysctlbyname(string name, out SwapUsage oldp, ref IntPtr oldlenp, IntPtr newp, IntPtr newlen);
+
+        // struct xsw_usage in sys/sysctl.h
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SwapUsage
+        {
+            public ulong Total;
+            public ulong Available;
+            public ulong Used;
+            public uint PageSize;
+            public int Encrypted;
+        }
 
         /*
         public PlatformHardwareInfo()
@@ -154,157 +169,91 @@ namespace Hardware.Info.Mac
                 _memoryStatus.TotalPhysical = (ulong)lineSize.ToInt64();
             }
 
+            IntPtr sizeOfPageSize = (IntPtr)IntPtr.Size;
+
+            if (sysctlbyname("hw.pagesize", out IntPtr pageSize, ref sizeOfPageSize, IntPtr.Zero, IntPtr.Zero) == 0)
+            {
+                _memoryStatus.AvailablePhysical = Mach.GetAvailablePages() * (ulong)pageSize.ToInt64();
+            }
+
+            IntPtr sizeOfSwapUsage = (IntPtr)Marshal.SizeOf<SwapUsage>();
+
+            if (sysctlbyname("vm.swapusage", out SwapUsage swapUsage, ref sizeOfSwapUsage, IntPtr.Zero, IntPtr.Zero) == 0)
+            {
+                // macOS adds swap files as it needs them, so the total changes.
+                _memoryStatus.TotalVirtual = swapUsage.Total;
+                _memoryStatus.AvailableVirtual = swapUsage.Available;
+
+                // On Windows, the page file values are the commit limit: the memory and the page file together.
+                _memoryStatus.TotalPageFile = _memoryStatus.TotalPhysical + swapUsage.Total;
+                _memoryStatus.AvailablePageFile = _memoryStatus.AvailablePhysical + swapUsage.Available;
+            }
+
             return _memoryStatus;
         }
 
         public List<Battery> GetBatteryList()
         {
-            List<Battery> batteryList = new List<Battery>();
-
-            Battery battery = new Battery();
-
-            // https://stackoverflow.com/questions/29278961/check-mac-battery-percentage-in-swift
-
             // https://developer.apple.com/documentation/iokit/iopowersources_h
 
-            /*
-            string processOutput = ReadProcessOutput("ioreg", "-l -w0 | grep ' \\\"DesignCapacity\\\" ' | grep -Eo \"\\d+\"");
+            List<Battery> batteryList = PowerSource.ParsePmset(ReadProcessOutputRaw("pmset", "-g batt"));
 
-            if (uint.TryParse(processOutput, out uint designCapacity))
-                battery.DesignCapacity = designCapacity;
-
-            processOutput = ReadProcessOutput("ioreg", "-l -w0 | grep ' \\\"MaxCapacity\\\" ' | grep -Eo \"\\d+\"");
-
-            if (uint.TryParse(processOutput, out uint fullChargeCapacity))
-                battery.FullChargeCapacity = fullChargeCapacity;
-            /**/
-
-            string processOutput = ReadProcessOutput("pmset", "-g batt");
-
-            if (!processOutput.Contains("InternalBattery"))
-                return batteryList;
-
-            Regex estimatedChargeRemainingRegex = new Regex("(\\d+)%");
-            Match match = estimatedChargeRemainingRegex.Match(processOutput);
-
-            if (match.Success && match.Groups.Count > 1)
+            if (batteryList.Count > 0)
             {
-                if (ushort.TryParse(match.Groups[1].Value, out ushort estimatedChargeRemaining))
-                {
-                    battery.EstimatedChargeRemaining = estimatedChargeRemaining;
-                }
+                PowerSource.ParseCapacity(ReadProcessOutputRaw("ioreg", "-r -c AppleSmartBattery -a"), out uint designCapacity, out uint fullChargeCapacity);
+
+                batteryList[0].DesignCapacity = designCapacity;
+                batteryList[0].FullChargeCapacity = fullChargeCapacity;
             }
-
-            Regex estimatedRunTimeRegex = new Regex("(\\d+:\\d+)");
-            match = estimatedRunTimeRegex.Match(processOutput);
-
-            if (match.Success && match.Groups.Count > 1)
-            {
-                string[] estimatedRunTime = match.Groups[1].Value.Split(':');
-
-                if (estimatedRunTime.Length == 2 && uint.TryParse(estimatedRunTime[0], out uint hours) && uint.TryParse(estimatedRunTime[1], out uint minutes))
-                {
-                    battery.EstimatedRunTime = hours * 60 + minutes;
-                }
-            }
-
-            bool fullyCharged = false;
-            bool isCharging = false;
-
-            ReadProcessOutputLines("system_profiler", "SPPowerDataType",
-                standardOutput =>
-                {
-                    string line = standardOutput.Trim();
-
-                    if (line.StartsWith("Full Charge Capacity (mAh): "))
-                    {
-                        if (uint.TryParse(line.Replace("Full Charge Capacity (mAh): ", string.Empty), out uint fullChargeCapacity))
-                            battery.FullChargeCapacity = fullChargeCapacity;
-                    }
-                    else if (line.StartsWith("Fully Charged: "))
-                    {
-                        fullyCharged = line.EndsWith("Yes");
-                    }
-                    else if (line.StartsWith("Charging: "))
-                    {
-                        isCharging = line.EndsWith("Yes");
-                    }
-                });
-
-            battery.BatteryStatus = fullyCharged ? (ushort)3 : isCharging ? (ushort)6 : (ushort)1;
-
-            batteryList.Add(battery);
 
             return batteryList;
         }
 
         public List<BIOS> GetBiosList()
         {
-            List<BIOS> biosList = new List<BIOS>();
+            Dictionary<string, object?> hardware = GetHardware();
 
-            BIOS bios = new BIOS
+            return new List<BIOS>
             {
-                Manufacturer = "Apple Inc."
-            };
-
-            ReadProcessOutputLines("system_profiler", "SPHardwareDataType",
-                standardOutput =>
+                new BIOS
                 {
-                    string line = standardOutput.Trim();
+                    Manufacturer = "Apple Inc.",
+                    SerialNumber = hardware.GetString("serial_number"),
+                    Version = hardware.GetString("boot_rom_version")
+                }
+            };
+        }
 
-                    if (line.StartsWith("System Firmware Version: "))
-                        bios.Version = line.Replace("System Firmware Version: ", string.Empty);
-                });
+        private string ReadSystemProfiler(string dataType)
+        {
+            return ReadProcessOutputRaw("system_profiler", "-xml " + dataType);
+        }
 
-            biosList.Add(bios);
-
-            return biosList;
+        private Dictionary<string, object?> GetHardware()
+        {
+            return SystemProfiler.GetHardware(ReadSystemProfiler("SPHardwareDataType"));
         }
 
         public List<ComputerSystem> GetComputerSystemList()
         {
-            List<ComputerSystem> computerSystemList = new List<ComputerSystem>();
+            Dictionary<string, object?> hardware = GetHardware();
 
-            ComputerSystem computerSystem = new ComputerSystem
+            string name = hardware.GetString("machine_name");
+
+            return new List<ComputerSystem>
             {
-                Vendor = "Apple"
-            };
-
-            ReadProcessOutputLines("system_profiler", "SPHardwareDataType",
-                standardOutput =>
+                new ComputerSystem
                 {
-                    string line = standardOutput.Trim();
-
-                    if (line.StartsWith("Model Name: "))
-                    {
-                        computerSystem.Caption = line.Replace("Model Name: ", string.Empty);
-                        computerSystem.Name = line.Replace("Model Name: ", string.Empty);
-                    }
-                    else if (line.StartsWith("Model Identifier: "))
-                    {
-                        computerSystem.Description = line.Replace("Model Identifier: ", string.Empty);
-                    }
-                    else if (line.StartsWith("Serial Number (system): "))
-                    {
-                        computerSystem.IdentifyingNumber = line.Replace("Serial Number (system): ", string.Empty);
-                    }
-                    else if (line.StartsWith("Model Number: "))
-                    {
-                        computerSystem.SKUNumber = line.Replace("Model Number: ", string.Empty);
-                    }
-                    else if (line.StartsWith("Hardware UUID: "))
-                    {
-                        computerSystem.UUID = line.Replace("Hardware UUID: ", string.Empty);
-                    }
-                    else if (line.StartsWith("System Firmware Version: "))
-                    {
-                        computerSystem.Version = line.Replace("System Firmware Version: ", string.Empty);
-                    }
-                });
-
-            computerSystemList.Add(computerSystem);
-
-            return computerSystemList;
+                    Vendor = "Apple",
+                    Caption = name,
+                    Name = name,
+                    Description = hardware.GetString("machine_model"),
+                    IdentifyingNumber = hardware.GetString("serial_number"),
+                    SKUNumber = hardware.GetString("model_number"),
+                    UUID = hardware.GetString("platform_UUID"),
+                    Version = hardware.GetString("boot_rom_version")
+                }
+            };
         }
 
         public List<CPU> GetCpuList(bool includePercentProcessorTime = true, int millisecondsDelayBetweenTwoMeasurements = 500, bool includePerformanceCounter = true)
@@ -424,505 +373,127 @@ namespace Hardware.Info.Mac
                 cpuList.Add(cpu);
             }
 
+            string manufacturer = ReadProcessOutput("sysctl", "-n machdep.cpu.vendor");
+
+            // Apple Silicon has no CPU vendor string.
+            if (manufacturer.Length == 0 && ReadProcessOutput("sysctl", "-n hw.optional.arm64") == "1")
+                manufacturer = "Apple";
+
+            // 1 if Hypervisor.framework can run, which needs VT-x with EPT on Intel and is always there on Apple Silicon
+            bool virtualization = ReadProcessOutput("sysctl", "-n kern.hv_support") == "1";
+
+            ulong[] coreLoad = Array.Empty<ulong>();
+            ulong totalLoad = 0;
+
+            if (includePercentProcessorTime)
+            {
+                uint[][] first = Mach.GetCpuTicks();
+                Thread.Sleep(millisecondsDelayBetweenTwoMeasurements);
+                coreLoad = Mach.GetCpuLoad(first, Mach.GetCpuTicks(), out totalLoad);
+            }
+
+            foreach (CPU cpu in cpuList)
+            {
+                cpu.Manufacturer = manufacturer;
+                cpu.VirtualizationFirmwareEnabled = virtualization;
+                cpu.VMMonitorModeExtensions = virtualization;
+                cpu.SecondLevelAddressTranslationExtensions = virtualization;
+                cpu.PercentProcessorTime = totalLoad;
+
+                // Nothing documented tells which core belongs to which performance level, so every entry gets all of them, as on Windows.
+                for (int i = 0; i < coreLoad.Length; i++)
+                {
+                    cpu.CpuCoreList.Add(new CpuCore
+                    {
+                        Name = i.ToString(CultureInfo.InvariantCulture),
+                        PercentProcessorTime = coreLoad[i]
+                    });
+                }
+            }
+
             return cpuList;
         }
 
         public override List<Drive> GetDriveList()
         {
-            static ulong ParseBytesFromParentheses(string value)
+            List<Dictionary<string, object?>> disks = DiskUtil.ParseList(ReadProcessOutputRaw("diskutil", "list -plist"));
+
+            // diskutil info takes about 0.1 s for one device and cannot list several, so some run at the same time.
+            ConcurrentDictionary<string, Dictionary<string, object?>> info = new ConcurrentDictionary<string, Dictionary<string, object?>>();
+
+            Parallel.ForEach(DiskUtil.GetInfoIdentifiers(disks), new ParallelOptions { MaxDegreeOfParallelism = 6 }, identifier =>
             {
-                int open = value.LastIndexOf('(');
-                int close = value.LastIndexOf(')');
+                if (Plist.Parse(ReadProcessOutputRaw("diskutil", "info -plist " + identifier)) is Dictionary<string, object?> dict)
+                    info[identifier] = dict;
+            });
 
-                if (open < 0 || close <= open)
-                    return 0;
+            Dictionary<string, Dictionary<string, object?>> devices = DiskUtil.ParseStorageDevices(ReadProcessOutputRaw("ioreg", "-r -c IOBlockStorageDevice -a -l"));
 
-                string inner = value.Substring(open + 1, close - open - 1);
-                string[] parts = inner.Split(' ');
-
-                if (parts.Length < 1)
-                    return 0;
-
-                string digits = Regex.Replace(parts[0], @"\D", string.Empty);
-
-                return ulong.TryParse(digits, out ulong result) ? result : 0;
-            }
-
-            List<Drive> driveList = new List<Drive>();
-            Dictionary<string, Drive> drivesByDeviceName = new Dictionary<string, Drive>();
-            Dictionary<string, Partition> partitionsByDeviceName = new Dictionary<string, Partition>();
-
-            Volume? currentVolume = null;
-            string currentPhysicalDeviceName = string.Empty;
-            bool inPhysicalDriveSection = false;
-
-            void CommitCurrentVolume()
-            {
-                if (currentVolume == null)
-                    return;
-
-                string key = string.IsNullOrEmpty(currentPhysicalDeviceName) ? "__unknown__" : currentPhysicalDeviceName;
-
-                if (!partitionsByDeviceName.TryGetValue(key, out Partition? partition))
-                {
-                    partition = new Partition();
-                    partitionsByDeviceName[key] = partition;
-
-                    if (!drivesByDeviceName.ContainsKey(key))
-                        drivesByDeviceName[key] = new Drive { Caption = key, Model = key, Name = key };
-
-                    drivesByDeviceName[key].PartitionList.Add(partition);
-                }
-
-                partition.VolumeList.Add(currentVolume);
-                currentVolume = null;
-                currentPhysicalDeviceName = string.Empty;
-                inPhysicalDriveSection = false;
-            }
-
-            ReadProcessOutputLines("system_profiler", "SPStorageDataType",
-                standardOutput =>
-                {
-                    int spaceCount = standardOutput.TakeWhile(c => c == ' ').Count();
-                    string line = standardOutput.Trim();
-
-                    if (string.IsNullOrEmpty(line))
-                        return;
-
-                    if (spaceCount == 4 && line.EndsWith(":") && !line.Contains(": "))
-                    {
-                        CommitCurrentVolume();
-                        currentVolume = new Volume { VolumeName = line.TrimEnd(':') };
-                        return;
-                    }
-
-                    if (currentVolume == null)
-                        return;
-
-                    if (!inPhysicalDriveSection && spaceCount == 6 && line == "Physical Drive:")
-                    {
-                        inPhysicalDriveSection = true;
-                        return;
-                    }
-
-                    if (inPhysicalDriveSection)
-                    {
-                        if (line.StartsWith("Device Name: "))
-                        {
-                            currentPhysicalDeviceName = line.Replace("Device Name: ", string.Empty);
-
-                            if (!drivesByDeviceName.ContainsKey(currentPhysicalDeviceName))
-                                drivesByDeviceName[currentPhysicalDeviceName] = new Drive
-                                {
-                                    Caption = currentPhysicalDeviceName,
-                                    Model = currentPhysicalDeviceName,
-                                    Name = currentPhysicalDeviceName
-                                };
-                        }
-                        else if (line.StartsWith("Medium Type: "))
-                        {
-                            if (drivesByDeviceName.TryGetValue(currentPhysicalDeviceName, out Drive? drive))
-                                drive.MediaType = line.Replace("Medium Type: ", string.Empty);
-                        }
-                        else if (line.StartsWith("Protocol: "))
-                        {
-                            if (drivesByDeviceName.TryGetValue(currentPhysicalDeviceName, out Drive? drive))
-                                drive.Description = line.Replace("Protocol: ", string.Empty);
-                        }
-                    }
-                    else if (spaceCount == 6)
-                    {
-                        if (line.StartsWith("Available: "))
-                            currentVolume.FreeSpace = ParseBytesFromParentheses(line);
-                        else if (line.StartsWith("Capacity: "))
-                            currentVolume.Size = ParseBytesFromParentheses(line);
-                        else if (line.StartsWith("Mount Point: "))
-                        {
-                            string mountPoint = line.Replace("Mount Point: ", string.Empty);
-                            currentVolume.Caption = mountPoint;
-                            currentVolume.Name = mountPoint;
-                        }
-                        else if (line.StartsWith("File System: "))
-                            currentVolume.FileSystem = line.Replace("File System: ", string.Empty);
-                        else if (line.StartsWith("Volume UUID: "))
-                            currentVolume.VolumeSerialNumber = line.Replace("Volume UUID: ", string.Empty);
-                    }
-                });
-
-            CommitCurrentVolume();
-
-            foreach (Drive drive in drivesByDeviceName.Values)
-                driveList.Add(drive);
+            List<Drive> driveList = DiskUtil.GetDrives(disks, info, devices);
 
             if (driveList.Count == 0)
                 return base.GetDriveList();
+
+            foreach (Volume volume in driveList.SelectMany(drive => drive.PartitionList).SelectMany(partition => partition.VolumeList))
+            {
+                try
+                {
+                    DriveInfo driveInfo = new DriveInfo(volume.Name);
+
+                    volume.Description = driveInfo.DriveType.ToString();
+                    volume.FreeSpace = (ulong)driveInfo.TotalFreeSpace;
+
+                    if (volume.FileSystem.Length == 0)
+                        volume.FileSystem = driveInfo.DriveFormat;
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException)
+                {
+                    // for example, a volume that was unmounted in the meantime
+                    _logger.LogDebug(ex, "Failed to read the free space of volume: {volume}", volume.Name);
+                }
+            }
 
             return driveList;
         }
 
         public List<Keyboard> GetKeyboardList()
         {
-            List<Keyboard> keyboardList = new List<Keyboard>();
+            return HidDevices.ParseKeyboards(ReadHidDevices());
+        }
 
-            ReadProcessOutputLines("system_profiler", "SPUSBDataType",
-                standardOutput =>
-                {
-                    string line = standardOutput.Trim();
-
-                    if (string.IsNullOrEmpty(line))
-                        return;
-
-                    if (line.EndsWith(":") && !line.Contains(": "))
-                    {
-                        string name = line.TrimEnd(':').Trim();
-
-                        if (name.IndexOf("keyboard", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            keyboardList.Add(new Keyboard
-                            {
-                                Caption = name,
-                                Description = name,
-                                Name = name
-                            });
-                        }
-                    }
-                });
-
-            string btDeviceName = string.Empty;
-            bool btIsKeyboard = false;
-
-            void CommitBtKeyboard()
-            {
-                if (btIsKeyboard && !string.IsNullOrEmpty(btDeviceName))
-                {
-                    keyboardList.Add(new Keyboard
-                    {
-                        Caption = btDeviceName,
-                        Description = btDeviceName,
-                        Name = btDeviceName
-                    });
-                }
-
-                btDeviceName = string.Empty;
-                btIsKeyboard = false;
-            }
-
-            ReadProcessOutputLines("system_profiler", "SPBluetoothDataType",
-                standardOutput =>
-                {
-                    string line = standardOutput.Trim();
-
-                    if (string.IsNullOrEmpty(line))
-                        return;
-
-                    if (line.EndsWith(":") && !line.Contains(": "))
-                    {
-                        CommitBtKeyboard();
-                        btDeviceName = line.TrimEnd(':').Trim();
-                    }
-                    else if (line.StartsWith("Minor Type: ") && line.IndexOf("Keyboard", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        btIsKeyboard = true;
-                    }
-                });
-
-            CommitBtKeyboard();
-
-            return keyboardList;
+        private string ReadHidDevices()
+        {
+            return ReadProcessOutputRaw("ioreg", "-r -c IOHIDDevice -a");
         }
 
         public List<Memory> GetMemoryList()
         {
-            List<Memory> memoryList = new List<Memory>();
-
-            Memory? memory = null;
-
-            ReadProcessOutputLines("system_profiler", "SPMemoryDataType",
-                standardOutput =>
-                {
-                    string line = standardOutput.Trim();
-
-                    string[] split = line.Split(' ');
-
-                    if (line.StartsWith("Bank"))
-                    {
-                        if (memory != null)
-                            memoryList.Add(memory);
-
-                        memory = new Memory();
-                    }
-
-                    if (memory != null)
-                    {
-                        if (line.StartsWith("Size:"))
-                        {
-                            if (split.Length == 3)
-                            {
-                                if (ulong.TryParse(split[1], out ulong size))
-                                {
-                                    memory.Capacity = split[2] switch
-                                    {
-                                        "TB" => size * 1024uL * 1024uL * 1024uL * 1024uL,
-                                        "GB" => size * 1024uL * 1024uL * 1024uL,
-                                        "MB" => size * 1024uL * 1024uL,
-                                        "KB" => size * 1024uL,
-                                        _ => size,
-                                    };
-                                }
-                            }
-                        }
-
-                        if (line.StartsWith("Type:"))
-                        {
-                            if (split.Length == 2)
-                            {
-                                if (Enum.TryParse(split[1], out FormFactor formFactor))
-                                    memory.FormFactor = formFactor;
-                            }
-                        }
-
-                        if (line.StartsWith("Speed:"))
-                        {
-                            if (split.Length == 3)
-                            {
-                                if (uint.TryParse(split[1], out uint speed))
-                                    memory.Speed = speed;
-                            }
-                        }
-
-                        if (line.StartsWith("Manufacturer: "))
-                        {
-                            memory.Manufacturer = line.Replace("Manufacturer: ", string.Empty);
-                        }
-
-                        if (line.StartsWith("Part Number: "))
-                        {
-                            memory.PartNumber = line.Replace("Part Number: ", string.Empty);
-                        }
-
-                        if (line.StartsWith("Serial Number: "))
-                        {
-                            memory.SerialNumber = line.Replace("Serial Number: ", string.Empty);
-                        }
-                    }
-                });
-
-            if (memory != null)
-                memoryList.Add(memory);
-
-            return memoryList;
+            return SystemProfiler.ParseMemory(ReadSystemProfiler("SPMemoryDataType"));
         }
 
         public List<Monitor> GetMonitorList()
         {
-            List<Monitor> monitorList = new List<Monitor>();
-
-            Monitor? monitor = null;
-
-            // https://developer.apple.com/documentation/appkit/nsscreen
-
-            // https://developer.apple.com/documentation/iokit/iographicslib_h
-
-            // IODisplayConnect
-
-            // IODisplayEDID
-
-            //auto mainDisplayId = CGMainDisplayID();
-            //width = CGDisplayPixelsWide(mainDisplayId);
-            //height = CGDisplayPixelsHigh(mainDisplayId);
-
-            ReadProcessOutputLines("system_profiler", "SPDisplaysDataType",
-                standardOutput =>
-                {
-                    int spaceCount = standardOutput.TakeWhile(c => c == ' ').Count();
-
-                    string line = standardOutput.Trim();
-
-                    string[] split = line.Split(':');
-
-                    if (spaceCount == 8)
-                    {
-                        if (monitor != null)
-                            monitorList.Add(monitor);
-
-                        string name = line.TrimEnd(':');
-
-                        monitor = new Monitor
-                        {
-                            Caption = name,
-                            Description = name,
-                            Name = name,
-                            UserFriendlyName = name
-                        };
-                    }
-
-                    if (monitor != null)
-                    {
-                        if (line.StartsWith("Resolution: "))
-                        {
-                            string[] resSplit = line.Replace("Resolution: ", string.Empty).Split(' ');
-
-                            if (resSplit.Length >= 3)
-                            {
-                                if (uint.TryParse(resSplit[0].Trim(), out uint x))
-                                    monitor.CurrentHorizontalResolution = x;
-
-                                if (uint.TryParse(resSplit[2].Trim(), out uint y))
-                                    monitor.CurrentVerticalResolution = y;
-                            }
-                        }
-                        else if (line.StartsWith("UI Looks like: "))
-                        {
-                            string[] hzSplit = line.Split('@');
-
-                            if (hzSplit.Length == 2)
-                            {
-                                if (double.TryParse(hzSplit[1].Replace("Hz", string.Empty).Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double hz))
-                                    monitor.CurrentRefreshRate = (uint)Math.Round(hz);
-                            }
-                        }
-                        else if (line.StartsWith("Display Type: "))
-                        {
-                            monitor.MonitorType = line.Replace("Display Type: ", string.Empty);
-                        }
-                        else if (line.StartsWith("Connection Type: "))
-                        {
-                            monitor.MonitorType = line.Replace("Connection Type: ", string.Empty);
-                        }
-                        else if (line.StartsWith("Display Serial Number: "))
-                        {
-                            monitor.SerialNumberID = line.Replace("Display Serial Number: ", string.Empty);
-                        }
-                        else if (line == "Main Display: Yes")
-                        {
-                            monitor.Active = true;
-                        }
-                    }
-                });
-
-            if (monitor != null)
-                monitorList.Add(monitor);
-
-            return monitorList;
+            return GetVideoControllerList(true).SelectMany(videoController => videoController.MonitorList).ToList();
         }
 
         public List<Motherboard> GetMotherboardList()
         {
-            List<Motherboard> motherboardList = new List<Motherboard>();
+            Dictionary<string, object?> hardware = GetHardware();
 
-            Motherboard motherboard = new Motherboard
+            return new List<Motherboard>
             {
-                Manufacturer = "Apple Inc."
-            };
-
-            ReadProcessOutputLines("system_profiler", "SPHardwareDataType",
-                standardOutput =>
+                new Motherboard
                 {
-                    string line = standardOutput.Trim();
-
-                    if (line.StartsWith("Model Identifier: "))
-                        motherboard.Product = line.Replace("Model Identifier: ", string.Empty);
-                    else if (line.StartsWith("Serial Number (system): "))
-                        motherboard.SerialNumber = line.Replace("Serial Number (system): ", string.Empty);
-                });
-
-            motherboardList.Add(motherboard);
-
-            return motherboardList;
+                    Manufacturer = "Apple Inc.",
+                    Product = hardware.GetString("machine_model"),
+                    SerialNumber = hardware.GetString("serial_number")
+                }
+            };
         }
 
         public List<Mouse> GetMouseList()
         {
-            List<Mouse> mouseList = new List<Mouse>();
-
-            Mouse? currentMouse = null;
-
-            void CommitUsbMouse()
-            {
-                if (currentMouse != null)
-                    mouseList.Add(currentMouse);
-
-                currentMouse = null;
-            }
-
-            ReadProcessOutputLines("system_profiler", "SPUSBDataType",
-                standardOutput =>
-                {
-                    string line = standardOutput.Trim();
-
-                    if (string.IsNullOrEmpty(line))
-                        return;
-
-                    if (line.EndsWith(":") && !line.Contains(": "))
-                    {
-                        CommitUsbMouse();
-
-                        string name = line.TrimEnd(':').Trim();
-
-                        if (name.IndexOf("mouse", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            name.IndexOf("trackball", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            name.IndexOf("trackpad", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            name.IndexOf("pointing", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            currentMouse = new Mouse
-                            {
-                                Caption = name,
-                                Description = name,
-                                Name = name
-                            };
-                        }
-                    }
-                    else if (currentMouse != null && line.StartsWith("Manufacturer: "))
-                    {
-                        currentMouse.Manufacturer = line.Replace("Manufacturer: ", string.Empty);
-                    }
-                });
-
-            CommitUsbMouse();
-
-            string btDeviceName = string.Empty;
-            bool btIsMouse = false;
-
-            void CommitBtMouse()
-            {
-                if (btIsMouse && !string.IsNullOrEmpty(btDeviceName))
-                {
-                    mouseList.Add(new Mouse
-                    {
-                        Caption = btDeviceName,
-                        Description = btDeviceName,
-                        Name = btDeviceName
-                    });
-                }
-
-                btDeviceName = string.Empty;
-                btIsMouse = false;
-            }
-
-            ReadProcessOutputLines("system_profiler", "SPBluetoothDataType",
-                standardOutput =>
-                {
-                    string line = standardOutput.Trim();
-
-                    if (string.IsNullOrEmpty(line))
-                        return;
-
-                    if (line.EndsWith(":") && !line.Contains(": "))
-                    {
-                        CommitBtMouse();
-                        btDeviceName = line.TrimEnd(':').Trim();
-                    }
-                    else if (line.StartsWith("Minor Type: ") &&
-                             (line.IndexOf("Mouse", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                              line.IndexOf("Pointing", StringComparison.OrdinalIgnoreCase) >= 0))
-                    {
-                        btIsMouse = true;
-                    }
-                });
-
-            CommitBtMouse();
-
-            return mouseList;
+            return HidDevices.ParseMice(ReadHidDevices());
         }
 
         public override List<NetworkAdapter> GetNetworkAdapterList(bool includeBytesPersec = true, bool includeNetworkAdapterConfiguration = true, int millisecondsDelayBetweenTwoMeasurements = 1000)
@@ -932,102 +503,7 @@ namespace Hardware.Info.Mac
             Dictionary<string, NetworkAdapter> adapterByName = networkAdapterList.ToDictionary(a => a.Name);
 
             // system_profiler SPNetworkDataType → AdapterType, NetConnectionID, DefaultIPGatewayList, IPSubnetList, DNSServerSearchOrderList, DHCPServer
-            string svcName = string.Empty;
-            string bsdName = string.Empty;
-            string adapterType = string.Empty;
-            List<string> routers = new List<string>();
-            List<string> subnetMasks = new List<string>();
-            List<string> dnsServers = new List<string>();
-            string dhcpServer = string.Empty;
-            string section = string.Empty;
-
-            void CommitService()
-            {
-                if (string.IsNullOrEmpty(bsdName) || !adapterByName.TryGetValue(bsdName, out NetworkAdapter? adapter))
-                    return;
-
-                if (!string.IsNullOrEmpty(svcName))
-                {
-                    adapter.NetConnectionID = svcName;
-                    adapter.AdapterType = string.IsNullOrEmpty(adapterType) ? svcName : adapterType;
-                }
-
-                if (includeNetworkAdapterConfiguration)
-                {
-                    foreach (string r in routers)
-                        if (IPAddress.TryParse(r.Trim(), out IPAddress? ip))
-                            adapter.DefaultIPGatewayList.Add(ip);
-
-                    foreach (string m in subnetMasks)
-                        if (IPAddress.TryParse(m.Trim(), out IPAddress? ip))
-                            adapter.IPSubnetList.Add(ip);
-
-                    foreach (string d in dnsServers)
-                        if (IPAddress.TryParse(d.Trim(), out IPAddress? ip))
-                            adapter.DNSServerSearchOrderList.Add(ip);
-
-                    if (!string.IsNullOrEmpty(dhcpServer) && IPAddress.TryParse(dhcpServer.Trim(), out IPAddress? dhcp))
-                        adapter.DHCPServer = dhcp;
-                }
-            }
-
-            ReadProcessOutputLines("system_profiler", "SPNetworkDataType",
-                standardOutput =>
-                {
-                    int spaceCount = standardOutput.TakeWhile(c => c == ' ').Count();
-                    string line = standardOutput.Trim();
-
-                    if (string.IsNullOrEmpty(line))
-                        return;
-
-                    if (spaceCount == 4 && line.EndsWith(":") && !line.Contains(": "))
-                    {
-                        CommitService();
-                        svcName = line.TrimEnd(':');
-                        bsdName = string.Empty;
-                        adapterType = string.Empty;
-                        routers.Clear();
-                        subnetMasks.Clear();
-                        dnsServers.Clear();
-                        dhcpServer = string.Empty;
-                        section = string.Empty;
-                    }
-                    else if (spaceCount == 6)
-                    {
-                        section = string.Empty;
-
-                        if (line.StartsWith("BSD Device Name: "))
-                            bsdName = line.Replace("BSD Device Name: ", string.Empty);
-                        else if (line.StartsWith("Type: "))
-                            adapterType = line.Replace("Type: ", string.Empty);
-                        else if (line == "IPv4:")
-                            section = "ipv4";
-                        else if (line == "DNS:")
-                            section = "dns";
-                        else if (line == "DHCP Server Responses:")
-                            section = "dhcp";
-                    }
-                    else if (spaceCount == 10 && !string.IsNullOrEmpty(section))
-                    {
-                        if (section == "ipv4")
-                        {
-                            if (line.StartsWith("Router: "))
-                                routers.Add(line.Replace("Router: ", string.Empty));
-                            else if (line.StartsWith("Subnet Masks: "))
-                                subnetMasks.AddRange(line.Replace("Subnet Masks: ", string.Empty).Split(','));
-                        }
-                        else if (section == "dns" && line.StartsWith("Server Addresses: "))
-                        {
-                            dnsServers.AddRange(line.Replace("Server Addresses: ", string.Empty).Split(','));
-                        }
-                        else if (section == "dhcp" && line.StartsWith("Server Identifier: "))
-                        {
-                            dhcpServer = line.Replace("Server Identifier: ", string.Empty);
-                        }
-                    }
-                });
-
-            CommitService();
+            SystemProfiler.AddNetworkServices(ReadSystemProfiler("SPNetworkDataType"), adapterByName, includeNetworkAdapterConfiguration);
 
             // netstat -ib × 2 with delay → BytesSentPersec, BytesReceivedPersec
             if (includeBytesPersec)
@@ -1076,156 +552,33 @@ namespace Hardware.Info.Mac
 
         public List<Printer> GetPrinterList()
         {
-            List<Printer> printerList = new List<Printer>();
+            List<Printer>? printerList = Cups.GetPrinters(macOS: true);
 
-            Printer? printer = null;
+            if (printerList == null)
+                _logger.LogWarning("Failed to load libcups - printer list will be empty");
 
-            ReadProcessOutputLines("system_profiler", "SPPrintersDataType",
-                standardOutput =>
-                {
-                    int spaceCount = standardOutput.TakeWhile(c => c == ' ').Count();
-                    string line = standardOutput.Trim();
-
-                    if (spaceCount == 4 && line.EndsWith(":") && !line.Contains(": "))
-                    {
-                        if (printer != null)
-                            printerList.Add(printer);
-
-                        string name = line.TrimEnd(':');
-
-                        printer = new Printer
-                        {
-                            Name = name,
-                            Caption = name,
-                            Description = name
-                        };
-                    }
-                    else if (printer != null)
-                    {
-                        if (line == "Default: Yes")
-                            printer.Default = true;
-                        else if (line == "Print Server: Local")
-                            printer.Local = true;
-                        else if (line == "Print Server: Network")
-                            printer.Network = true;
-                        else if (line == "Shared: Yes")
-                            printer.Shared = true;
-                    }
-                });
-
-            if (printer != null)
-                printerList.Add(printer);
-
-            if (printerList.Count == 0)
-            {
-                string lpstatOutput = ReadProcessOutput("lpstat", "-p");
-
-                foreach (string line in lpstatOutput.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    // format: "printer <name> is idle." or "printer <name> disabled since ..."
-                    string[] parts = line.Split(' ');
-
-                    if (parts.Length >= 2 && parts[0] == "printer")
-                    {
-                        string name = parts[1];
-
-                        printerList.Add(new Printer
-                        {
-                            Name = name,
-                            Caption = name,
-                            Description = name,
-                            Local = true
-                        });
-                    }
-                }
-
-                string defaultOutput = ReadProcessOutput("lpstat", "-d");
-
-                const string defaultPrefix = "system default destination: ";
-
-                if (defaultOutput.StartsWith(defaultPrefix))
-                {
-                    string defaultName = defaultOutput.Substring(defaultPrefix.Length).Trim();
-
-                    Printer? defaultPrinter = printerList.FirstOrDefault(p => p.Name == defaultName);
-
-                    if (defaultPrinter != null)
-                        defaultPrinter.Default = true;
-                }
-            }
-
-            return printerList;
+            return printerList ?? new List<Printer>();
         }
 
         public List<SoundDevice> GetSoundDeviceList()
         {
-            List<SoundDevice> soundDeviceList = new List<SoundDevice>();
-
-            bool inDevicesSection = false;
-            SoundDevice? soundDevice = null;
-
-            ReadProcessOutputLines("system_profiler", "SPAudioDataType",
-                standardOutput =>
-                {
-                    string line = standardOutput.Trim();
-
-                    if (string.IsNullOrEmpty(line))
-                        return;
-
-                    if (line == "Devices:")
-                    {
-                        inDevicesSection = true;
-                        return;
-                    }
-
-                    if (!inDevicesSection)
-                        return;
-
-                    if (line.EndsWith(":") && !line.Contains(": "))
-                    {
-                        if (soundDevice != null)
-                            soundDeviceList.Add(soundDevice);
-
-                        string name = line.TrimEnd(':').Trim();
-
-                        soundDevice = new SoundDevice
-                        {
-                            Caption = name,
-                            Description = name,
-                            Name = name,
-                            ProductName = name
-                        };
-                    }
-                    else if (soundDevice != null && line.StartsWith("Manufacturer: "))
-                    {
-                        soundDevice.Manufacturer = line.Replace("Manufacturer: ", string.Empty);
-                    }
-                });
-
-            if (soundDevice != null)
-                soundDeviceList.Add(soundDevice);
+            List<SoundDevice> soundDeviceList = SystemProfiler.ParseAudio(ReadSystemProfiler("SPAudioDataType"));
 
             if (soundDeviceList.Count == 0)
             {
-                ReadProcessOutputLines("system_profiler", "SPHardwareDataType",
-                    standardOutput =>
+                string name = GetHardware().GetString("chip_type");
+
+                if (name.Length > 0)
+                {
+                    soundDeviceList.Add(new SoundDevice
                     {
-                        string line = standardOutput.Trim();
-
-                        if (line.StartsWith("Chip: "))
-                        {
-                            string name = line.Replace("Chip: ", string.Empty);
-
-                            soundDeviceList.Add(new SoundDevice
-                            {
-                                Caption = name,
-                                Description = name,
-                                Name = name,
-                                ProductName = name,
-                                Manufacturer = "Apple Inc."
-                            });
-                        }
+                        Caption = name,
+                        Description = name,
+                        Name = name,
+                        ProductName = name,
+                        Manufacturer = "Apple Inc."
                     });
+                }
             }
 
             return soundDeviceList;
@@ -1233,186 +586,7 @@ namespace Hardware.Info.Mac
 
         public List<VideoController> GetVideoControllerList(bool refreshMonitorList = true)
         {
-            List<VideoController> videoControllerList = new List<VideoController>();
-
-            VideoController? videoController = null;
-            Monitor? monitor = null;
-            bool inDisplaysSection = false;
-
-            // https://stackoverflow.com/questions/18077639/getting-graphic-card-information-in-objective-c
-
-            // https://developer.apple.com/documentation/iokit/iographicslib_h
-
-            ReadProcessOutputLines("system_profiler", "SPDisplaysDataType",
-                standardOutput =>
-                {
-                    int spaceCount = standardOutput.TakeWhile(c => c == ' ').Count();
-
-                    string line = standardOutput.Trim();
-
-                    if (spaceCount == 4)
-                    {
-                        if (refreshMonitorList && monitor != null && videoController != null)
-                        {
-                            videoController.MonitorList.Add(monitor);
-                            monitor = null;
-                        }
-                        inDisplaysSection = false;
-
-                        if (videoController != null)
-                            videoControllerList.Add(videoController);
-
-                        string name = line.TrimEnd(':');
-
-                        videoController = new VideoController
-                        {
-                            Caption = name,
-                            Description = name,
-                            Name = name
-                        };
-                    }
-
-                    if (refreshMonitorList && videoController != null)
-                    {
-                        if (spaceCount == 6 && line == "Displays:")
-                        {
-                            inDisplaysSection = true;
-                        }
-                        else if (spaceCount == 6 && inDisplaysSection)
-                        {
-                            if (monitor != null)
-                                videoController.MonitorList.Add(monitor);
-                            monitor = null;
-                            inDisplaysSection = false;
-                        }
-                        else if (spaceCount == 8 && inDisplaysSection)
-                        {
-                            if (monitor != null)
-                                videoController.MonitorList.Add(monitor);
-                            string monitorName = line.TrimEnd(':');
-                            monitor = new Monitor
-                            {
-                                Caption = monitorName,
-                                Description = monitorName,
-                                Name = monitorName,
-                                UserFriendlyName = monitorName
-                            };
-                        }
-                        else if (spaceCount == 10 && monitor != null)
-                        {
-                            if (line.StartsWith("Resolution: "))
-                            {
-                                string[] split = line.Replace("Resolution: ", string.Empty).Split(' ');
-
-                                if (split.Length >= 3)
-                                {
-                                    if (uint.TryParse(split[0].Trim(), out uint x))
-                                        monitor.CurrentHorizontalResolution = x;
-
-                                    if (uint.TryParse(split[2].Trim(), out uint y))
-                                        monitor.CurrentVerticalResolution = y;
-                                }
-                            }
-                            else if (line.StartsWith("UI Looks like: "))
-                            {
-                                string[] split = line.Split('@');
-
-                                if (split.Length == 2)
-                                {
-                                    if (double.TryParse(split[1].Replace("Hz", string.Empty).Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double hz))
-                                        monitor.CurrentRefreshRate = (uint)Math.Round(hz);
-                                }
-                            }
-                            else if (line.StartsWith("Display Type: "))
-                                monitor.MonitorType = line.Replace("Display Type: ", string.Empty);
-                            else if (line.StartsWith("Connection Type: "))
-                                monitor.MonitorType = line.Replace("Connection Type: ", string.Empty);
-                            else if (line.StartsWith("Display Serial Number: "))
-                                monitor.SerialNumberID = line.Replace("Display Serial Number: ", string.Empty);
-                            else if (line == "Main Display: Yes")
-                                monitor.Active = true;
-                        }
-                    }
-
-                    if (videoController != null)
-                    {
-                        if (line.StartsWith("Chipset Model: "))
-                        {
-                            videoController.VideoProcessor = line.Replace("Chipset Model: ", string.Empty);
-                        }
-
-                        if (line.StartsWith("VRAM "))
-                        {
-                            string[] split = line.Split(':');
-
-                            if (split.Length == 2)
-                            {
-                                if (ulong.TryParse(split[1].Replace("MB", string.Empty).Trim(), out ulong ram))
-                                    videoController.AdapterRAM = 1024uL * 1024uL * ram;
-                            }
-                        }
-
-                        if (line.StartsWith("Vendor: "))
-                        {
-                            videoController.Manufacturer = line.Replace("Vendor: ", string.Empty);
-                        }
-
-                        if (line.StartsWith("Resolution: "))
-                        {
-                            string[] split = line.Replace("Resolution: ", string.Empty).Split(' ');
-
-                            if (split.Length >= 3)
-                            {
-                                if (uint.TryParse(split[0].Trim(), out uint x))
-                                    videoController.CurrentHorizontalResolution = x;
-
-                                if (uint.TryParse(split[2].Trim(), out uint y))
-                                    videoController.CurrentVerticalResolution = y;
-                            }
-                        }
-
-                        if (line.StartsWith("UI Looks like: "))
-                        {
-                            string[] split = line.Split('@');
-
-                            if (split.Length == 2)
-                            {
-                                if (double.TryParse(split[1].Replace("Hz", string.Empty).Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double Hz))
-                                    videoController.CurrentRefreshRate = (uint)Math.Round(Hz);
-                            }
-                        }
-
-                        if (line.StartsWith("Framebuffer Depth: "))
-                        {
-                            string[] split = line.Replace("Framebuffer Depth: ", string.Empty).Split('-');
-
-                            if (split.Length == 2)
-                            {
-                                if (uint.TryParse(split[0].Trim(), out uint depth))
-                                    videoController.CurrentBitsPerPixel = depth;
-                            }
-                        }
-
-                        if (line.StartsWith("Pixel Depth: "))
-                        {
-                            string[] split = line.Replace("Pixel Depth: ", string.Empty).Split('-');
-
-                            if (split.Length == 2)
-                            {
-                                if (uint.TryParse(split[0].Trim(), out uint depth))
-                                    videoController.CurrentBitsPerPixel = depth;
-                            }
-                        }
-                    }
-                });
-
-            if (refreshMonitorList && monitor != null && videoController != null)
-                videoController.MonitorList.Add(monitor);
-
-            if (videoController != null)
-                videoControllerList.Add(videoController);
-
-            return videoControllerList;
+            return Displays.Parse(ReadSystemProfiler("SPDisplaysDataType"), refreshMonitorList);
         }
     }
 }

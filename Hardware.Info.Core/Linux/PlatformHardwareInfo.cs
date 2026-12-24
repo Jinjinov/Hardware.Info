@@ -666,6 +666,9 @@ namespace Hardware.Info.Linux
 
                 if (mountByPoint.TryGetValue(driveInfo.Name, out MountEntry? mount))
                 {
+                    // .NET 8 calls ext4 "ext3" and doesn't know ntfs3; .NET 10 reports the wrong type for a mount point with a space.
+                    volume.FileSystem = mount.FileSystem;
+
                     string blockName = string.Empty;
 
                     if (!mount.Device.StartsWith("0:", StringComparison.Ordinal))
@@ -682,13 +685,24 @@ namespace Hardware.Info.Linux
 
                     if (!string.IsNullOrEmpty(blockName))
                     {
-                        FindPartitions(blockName!, partitions, new HashSet<string>(StringComparer.Ordinal));
+                        List<string> blockNames = new List<string> { blockName! };
 
-                        if (labelByBlockName.TryGetValue(blockName!, out string? label))
-                            volume.VolumeName = label;
+                        // mountinfo names only one device of a btrfs file system that spans several, and udev's links may point to another one.
+                        if (mount.FileSystem == "btrfs")
+                            blockNames.AddRange(GetBtrfsDevices(blockName!));
 
-                        if (uuidByBlockName.TryGetValue(blockName!, out string? uuid))
-                            volume.VolumeSerialNumber = uuid;
+                        HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal);
+
+                        foreach (string name in blockNames)
+                        {
+                            FindPartitions(name, partitions, visited);
+
+                            if (labelByBlockName.TryGetValue(name, out string? label))
+                                volume.VolumeName = label;
+
+                            if (uuidByBlockName.TryGetValue(name, out string? uuid))
+                                volume.VolumeSerialNumber = uuid;
+                        }
                     }
                 }
 
@@ -759,6 +773,27 @@ namespace Hardware.Info.Linux
         }
 
         /// <summary>
+        /// Returns the block device names of the mounted btrfs file system that <paramref name="blockName"/> belongs to, from <c>/sys/fs/btrfs/&lt;uuid&gt;/devices</c>.
+        /// </summary>
+        private static List<string> GetBtrfsDevices(string blockName)
+        {
+            const string btrfsPath = "/sys/fs/btrfs";
+
+            if (Directory.Exists(btrfsPath))
+            {
+                foreach (string fileSystemDir in Directory.EnumerateDirectories(btrfsPath))
+                {
+                    string devicesDir = Path.Combine(fileSystemDir, "devices");
+
+                    if (Directory.Exists(Path.Combine(devicesDir, blockName)))
+                        return Directory.EnumerateFileSystemEntries(devicesDir).Select(device => Path.GetFileName(device)).ToList();
+                }
+            }
+
+            return new List<string>();
+        }
+
+        /// <summary>
         /// Reads a <c>/dev/disk/by-*</c> folder of udev links, e.g. <c>by-label/My\x20Disk -&gt; ../../sdb1</c>, into a map from block device name to link name.
         /// </summary>
         private static Dictionary<string, string> GetDiskLinks(string directory)
@@ -812,10 +847,10 @@ namespace Hardware.Info.Linux
             // NVMe: device is the controller (nvme0) with model, serial and firmware_rev. SCSI and SATA: model, vendor and rev. MMC and SD: name, serial and fwrev.
             string model = FirstNonEmpty(Path.Combine(deviceDir, "model"), Path.Combine(deviceDir, "name"));
 
-            // libata reports "ATA" as the vendor of every SATA disk.
+            // libata reports "ATA" as the vendor of every SATA disk, and virtio a numeric ID such as 0x1af4.
             string vendor = TryReadTextFromFile(Path.Combine(deviceDir, "vendor"));
 
-            if (vendor == "ATA")
+            if (vendor == "ATA" || vendor.StartsWith("0x", StringComparison.Ordinal))
                 vendor = string.Empty;
 
             string devicePath = Sysfs.RealPath(deviceDir);
@@ -907,6 +942,15 @@ namespace Hardware.Info.Linux
             // SCSI and SAS disks, and USB bridges that pass it on: the Unit Serial Number VPD page.
             if (drive.SerialNumber.Length == 0)
                 drive.SerialNumber = AtaIdentify.GetVpdSerialNumber(TryReadBytesFromFile(Path.Combine(deviceDir, "vpd_pg80")));
+
+            // USB sticks and disks: the serial number of the USB device.
+            if (drive.SerialNumber.Length == 0 && usb)
+            {
+                string usbDevice = Sysfs.FindUsbDevice(devicePath);
+
+                if (usbDevice.Length > 0)
+                    drive.SerialNumber = TryReadTextFromFile(Path.Combine(usbDevice, "serial"));
+            }
 
             return drive;
 

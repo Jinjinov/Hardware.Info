@@ -57,7 +57,7 @@ namespace Hardware.Info.Linux
         /// <summary>
         /// Spaces, tabs, newlines and backslashes in paths are written as octal escapes, e.g. <c>\040</c> for a space.
         /// </summary>
-        private static string Unescape(string text)
+        public static string Unescape(string text)
         {
             if (text.IndexOf('\\') < 0)
                 return text;

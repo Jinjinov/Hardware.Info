@@ -237,8 +237,9 @@ namespace Hardware.Info
         {
             List<(Volume, DriveInfo)> volumeList = new List<(Volume, DriveInfo)>();
 
-            foreach (DriveInfo driveInfo in DriveInfo.GetDrives())
+            foreach (DriveInfo drive in DriveInfo.GetDrives())
             {
+                DriveInfo driveInfo = UnescapeMountPoint(drive);
                 string driveName = string.Empty;
 
                 try
@@ -262,9 +263,28 @@ namespace Hardware.Info
                 {
                     _logger.LogDebug(ex, "Unauthorized access to drive: {drive}", driveName);
                 }
+                catch (IOException ex)
+                {
+                    // e.g. unmounted in the meantime, or a network mount whose server is gone; the other volumes are still listed
+                    _logger.LogDebug(ex, "Failed to read drive: {drive}", driveName);
+                }
             }
 
             return volumeList;
+        }
+
+        /// <summary>
+        /// On Linux, .NET 10 returns mount points as the kernel escapes them, e.g. <c>/media/user/My\040Stick</c>, and then doesn't find them.
+        /// .NET 8 returns the real path.
+        /// </summary>
+        private static DriveInfo UnescapeMountPoint(DriveInfo driveInfo)
+        {
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || driveInfo.Name.IndexOf('\\') < 0 || Directory.Exists(driveInfo.Name))
+                return driveInfo;
+
+            string mountPoint = Linux.MountInfo.Unescape(driveInfo.Name);
+
+            return Directory.Exists(mountPoint) ? new DriveInfo(mountPoint) : driveInfo;
         }
 
         public virtual List<NetworkAdapter> GetNetworkAdapterList(bool includeBytesPersec = true, bool includeNetworkAdapterConfiguration = true, int millisecondsDelayBetweenTwoMeasurements = 1000)

@@ -163,6 +163,10 @@ When using `PerformanceCounter` on a machine without the Visual C++ 2005 CRT ins
 
 To skip the usage of `PerformanceCounter` set `includePerformanceCounter` to `false` (see Settings).
 
+### No monitor resolution in Linux under Wayland
+
+Under Wayland `xrandr` doesn't say which monitor a resolution belongs to, so `CurrentHorizontalResolution`, `CurrentVerticalResolution` and `CurrentRefreshRate` in `Monitor` are `0`. In `VideoController` they are the values `xrandr` reports, the same for every video controller. Everything works in an X11 session.
+
 ## Settings
 
 ### Constructor settings:
@@ -300,6 +304,29 @@ When `refreshMonitorList` is `false` `VideoController.MonitorList` is empty and 
 
 ## Version history:
 
+- 110.0.1.0
+    - Fixed `GetDriveList` crash in Linux if a mount point contains a space (.NET 10) or if a mounted server isn't available
+    - Fixed `GetMemoryList` in macOS on Apple Silicon
+    - Fixed `GetKeyboardList`, `GetMouseList` in Linux and macOS - devices are found by their type, not by their name
+    - Fixed `GetCpuList` in Linux on ARM
+    - Fixed `GetNetworkAdapterList` in Linux - gateway addresses were reversed, some IP addresses were missing, bytes per second were wrong if the delay wasn't 1000 ms
+    - Fixed `GetVideoControllerList` in Linux - each video controller has the resolution of its own monitor
+    - Fixed a deadlock when an external command writes a lot of output in Linux and macOS
+    - Fixed external commands in Linux and macOS if the system language isn't English
+    - Added `CurrentHorizontalResolution`, `CurrentVerticalResolution`, `CurrentRefreshRate` in `Monitor` in Windows
+    - Added `Battery` capacities in Windows if WMI doesn't have them
+    - Added partitions, disk size, serial number and firmware in `GetDriveList` in Linux and macOS, without root
+    - Added memory module details in Linux, without root
+    - Added network printers and `Default`, `Network`, `Shared` in `Printer` in Linux
+    - Added `AdapterRAM` in `VideoController`, `AdapterType` and `Manufacturer` in `NetworkAdapter`, `MaxClockSpeed`, `Caption` and `Description` in `CPU`, `BatteryStatus` in `Battery`, page file in `MemoryStatus` in Linux
+    - Added available memory, swap and page file in `MemoryStatus`, usage and core list in `CPU`, `SerialNumber` in `BIOS`, manufacturer, product code and date in `Monitor` in macOS
+    - Changed values, please check if you depend on them:
+        - Linux, macOS: `DriveList` has a drive for each disk with its partitions and volumes, instead of one drive with all the volumes. In Linux, volumes that aren't on a disk are in the last drive, and CD and DVD drives aren't listed
+        - Linux: `Battery` times are in minutes instead of hours, and capacities in mWh instead of µWh. Times are `0` if they don't apply, `MaxRechargeTime` is always `0`
+        - Linux: `Volume.VolumeName` is the label instead of the mount point, if the volume has a label. `Volume.FileSystem` is the name the kernel uses, for example `ext4` instead of `ext3`
+        - Linux: `Name` in `VideoController` and `SoundDevice` doesn't include the revision
+        - macOS: `EstimatedRunTime` in `Battery` is `0` while charging, the time is in `TimeToFullCharge`
+        - macOS: `Printer.Name` is the name of the CUPS queue, the display name is in `Description`
 - 110.0.0.1
     - Fixed `GetCpuList` in `Windows` - by [@TekuSP](https://github.com/TekuSP)
 - 110.0.0.0

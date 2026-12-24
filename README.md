@@ -310,7 +310,7 @@ When `refreshMonitorList` is `false` `VideoController.MonitorList` is empty and 
     - Fixed `GetKeyboardList`, `GetMouseList` in Linux and macOS - devices are found by their type, not by their name
     - Fixed `GetCpuList` in Linux on ARM
     - Fixed `GetNetworkAdapterList` in Linux - gateway addresses were reversed, some IP addresses were missing, bytes per second were wrong if the delay wasn't 1000 ms
-    - Fixed `GetVideoControllerList` in Linux - each video controller has the resolution of its own monitor
+    - Fixed `GetVideoControllerList` in Linux - each video controller has its own monitors and their resolution, also with two GPUs
     - Fixed a deadlock when an external command writes a lot of output in Linux and macOS
     - Fixed external commands in Linux and macOS if the system language isn't English
     - Added `CurrentHorizontalResolution`, `CurrentVerticalResolution`, `CurrentRefreshRate` in `Monitor` in Windows

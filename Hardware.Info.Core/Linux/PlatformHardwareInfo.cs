@@ -1165,7 +1165,15 @@ namespace Hardware.Info.Linux
 
         public List<Monitor> GetMonitorList()
         {
-            List<Monitor> monitorList = new List<Monitor>();
+            return ReadMonitors().Select(m => m.Monitor).ToList();
+        }
+
+        /// <summary>
+        /// Reads the monitors, each with the connector name and EDID it was found by.
+        /// </summary>
+        private List<(Monitor Monitor, DrmConnector Connector)> ReadMonitors()
+        {
+            List<(Monitor Monitor, DrmConnector Connector)> monitorList = new List<(Monitor Monitor, DrmConnector Connector)>();
 
             string xrandrOutput = ReadProcessOutput("xrandr", "--props");
 
@@ -1300,7 +1308,7 @@ namespace Hardware.Info.Linux
                             : !string.IsNullOrEmpty(manufacturerCode) ? $"{manufacturerCode}{productCodeHex}"
                             : connectorName;
 
-                monitorList.Add(new Monitor
+                Monitor monitor = new Monitor
                 {
                     Name = name,
                     Caption = name,
@@ -1317,7 +1325,9 @@ namespace Hardware.Info.Linux
                     CurrentVerticalResolution = verticalResolution,
                     CurrentRefreshRate = refreshRate,
                     Active = true
-                });
+                };
+
+                monitorList.Add((monitor, new DrmConnector(connectorName, edid)));
             }
 
             static string DecodeEisaId(byte b0, byte b1)
@@ -1363,6 +1373,7 @@ namespace Hardware.Info.Linux
                 if (connectorName.StartsWith("HDMI"))  return "HDMI";
                 if (connectorName.StartsWith("eDP"))   return "Embedded DisplayPort";
                 if (connectorName.StartsWith("DP"))    return "DisplayPort";
+                if (connectorName.StartsWith("DisplayPort")) return "DisplayPort"; // the amdgpu X driver
                 if (connectorName.StartsWith("VGA"))   return "VGA";
                 if (connectorName.StartsWith("DVI"))   return "DVI";
                 if (connectorName.StartsWith("LVDS"))  return "LVDS";
@@ -2007,14 +2018,10 @@ namespace Hardware.Info.Linux
 
             if (refreshMonitorList && videoControllerList.Count > 0)
             {
-                List<Monitor> monitorList = GetMonitorList();
+                List<(Monitor Monitor, DrmConnector Connector)> monitorList = ReadMonitors();
 
                 if (monitorList.Count > 0)
                 {
-                    Dictionary<string, Monitor> monitorByConnector = monitorList
-                        .Where(m => !string.IsNullOrEmpty(m.Description))
-                        .ToDictionary(m => m.Description, StringComparer.OrdinalIgnoreCase);
-
                     bool anyMapped = false;
 
                     const string drmPath = "/sys/class/drm";
@@ -2036,6 +2043,9 @@ namespace Hardware.Info.Linux
                                 gpuByCard[cardName] = mappedGpu;
                         }
 
+                        List<DrmConnector> connectors = new List<DrmConnector>();
+                        List<VideoController> connectorGpus = new List<VideoController>();
+
                         foreach (string connectorDir in Directory.EnumerateDirectories(drmPath))
                         {
                             string dirName = Path.GetFileName(connectorDir);
@@ -2047,9 +2057,20 @@ namespace Hardware.Info.Linux
                             string connectorName = connectorMatch.Groups[2].Value;
 
                             if (gpuByCard.TryGetValue(cardName, out VideoController? gpu) &&
-                                monitorByConnector.TryGetValue(connectorName, out Monitor? monitor))
+                                TryReadTextFromFile(Path.Combine(connectorDir, "status")) == "connected")
                             {
-                                gpu.MonitorList.Add(monitor);
+                                connectors.Add(new DrmConnector(connectorName, TryReadBytesFromFile(Path.Combine(connectorDir, "edid"))));
+                                connectorGpus.Add(gpu);
+                            }
+                        }
+
+                        int[] matches = DrmConnector.Match(monitorList.Select(m => m.Connector).ToList(), connectors);
+
+                        for (int i = 0; i < matches.Length; i++)
+                        {
+                            if (matches[i] >= 0)
+                            {
+                                connectorGpus[matches[i]].MonitorList.Add(monitorList[i].Monitor);
                                 anyMapped = true;
                             }
                         }
@@ -2057,8 +2078,8 @@ namespace Hardware.Info.Linux
 
                     if (!anyMapped && gpuByPciAddress.Count > 0)
                     {
-                        // DRM connector name matching fails with Nvidia proprietary drivers (xrandr uses DP-0,
-                        // DRM sysfs uses DP-1, DP-2, etc.). Use nvidia-smi to find the active display GPU.
+                        // The kernel has no EDID and a different connector name with some NVIDIA proprietary drivers
+                        // (xrandr uses DP-0, DRM sysfs uses DP-1, DP-2, etc.). Use nvidia-smi to find the active display GPU.
                         foreach ((string busId, bool displayActive, ulong _) in GetNvidiaGpus())
                         {
                             if (!displayActive)
@@ -2066,7 +2087,7 @@ namespace Hardware.Info.Linux
 
                             if (gpuByPciAddress.TryGetValue(busId, out VideoController? activeGpu))
                             {
-                                foreach (Monitor monitor in monitorList)
+                                foreach ((Monitor monitor, DrmConnector _) in monitorList)
                                     activeGpu.MonitorList.Add(monitor);
                                 anyMapped = true;
                                 break;
@@ -2076,7 +2097,7 @@ namespace Hardware.Info.Linux
 
                     if (!anyMapped && videoControllerList.Count == 1)
                     {
-                        foreach (Monitor monitor in monitorList)
+                        foreach ((Monitor monitor, DrmConnector _) in monitorList)
                             videoControllerList[0].MonitorList.Add(monitor);
                     }
                 }

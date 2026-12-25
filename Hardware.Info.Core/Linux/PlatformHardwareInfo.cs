@@ -114,10 +114,16 @@ namespace Hardware.Info.Linux
         {
             List<BIOS> biosList = new List<BIOS>();
 
+            string version = TryReadTextFromFile("/sys/class/dmi/id/bios_version");
+
+            // As on Windows, the name, caption and description of a BIOS are its version.
             BIOS bios = new BIOS
             {
+                Name = version,
+                Caption = version,
+                Description = version,
                 ReleaseDate = TryReadTextFromFile("/sys/class/dmi/id/bios_date"),
-                Version = TryReadTextFromFile("/sys/class/dmi/id/bios_version"),
+                Version = version,
                 Manufacturer = TryReadTextFromFile("/sys/class/dmi/id/bios_vendor")
             };
 
@@ -1985,6 +1991,8 @@ namespace Hardware.Info.Linux
                     Description = GetPciDescription(pciDevice),
                     Manufacturer = pciDevice.Vendor,
                     Name = pciDevice.Device,
+                    Caption = pciDevice.Device,
+                    VideoProcessor = pciDevice.Device,
                     CurrentHorizontalResolution = currentHorizontalResolution,
                     CurrentVerticalResolution = currentVerticalResolution,
                     CurrentRefreshRate = currentRefreshRate

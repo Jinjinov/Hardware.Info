@@ -62,10 +62,27 @@ namespace Hardware.Info.Mac
                         videoController.MonitorList.Add(monitor);
                 }
 
+                SetVideoMode(videoController);
+
                 videoControllerList.Add(videoController);
             }
 
             return videoControllerList;
+        }
+
+        /// <summary>
+        /// Calculates the number of colors from the bits per pixel, and describes the mode as Windows does, e.g. "3440 x 1440 x 16777216 colors".
+        /// </summary>
+        private static void SetVideoMode(VideoController videoController)
+        {
+            // 2^64 colors don't fit in the property.
+            if (videoController.CurrentBitsPerPixel == 0 || videoController.CurrentBitsPerPixel >= 64)
+                return;
+
+            videoController.CurrentNumberOfColors = 1uL << (int)videoController.CurrentBitsPerPixel;
+
+            if (videoController.CurrentHorizontalResolution > 0 && videoController.CurrentVerticalResolution > 0)
+                videoController.VideoModeDescription = $"{videoController.CurrentHorizontalResolution} x {videoController.CurrentVerticalResolution} x {videoController.CurrentNumberOfColors} colors";
         }
 
         private static Monitor ParseMonitor(Dictionary<string, object?> display)

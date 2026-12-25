@@ -500,6 +500,12 @@ namespace Hardware.Info.Mac
         {
             List<NetworkAdapter> networkAdapterList = base.GetNetworkAdapterList(false, includeNetworkAdapterConfiguration, millisecondsDelayBetweenTwoMeasurements);
 
+            foreach (NetworkAdapter networkAdapter in networkAdapterList)
+            {
+                networkAdapter.Caption = networkAdapter.Name;
+                networkAdapter.ProductName = networkAdapter.Name;
+            }
+
             Dictionary<string, NetworkAdapter> adapterByName = networkAdapterList.ToDictionary(a => a.Name);
 
             // system_profiler SPNetworkDataType → AdapterType, NetConnectionID, DefaultIPGatewayList, IPSubnetList, DNSServerSearchOrderList, DHCPServer

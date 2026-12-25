@@ -310,7 +310,7 @@ When `refreshMonitorList` is `false` `VideoController.MonitorList` is empty and 
     - Added more `MemoryStatus`, `Battery`, `BIOS`, `CPU`, `Drive`, `Memory`, `Monitor`, `NetworkAdapter`, `Printer`, `VideoController` info in macOS
     - Fixed `GetBatteryList` in Windows
     - Fixed `GetBatteryList`, `GetCpuList`, `GetDriveList`, `GetKeyboardList`, `GetMouseList`, `GetNetworkAdapterList`, `GetVideoControllerList` in Linux
-    - Fixed `GetBatteryList`, `GetDriveList`, `GetKeyboardList`, `GetMemoryList`, `GetMouseList` in macOS
+    - Fixed `GetBatteryList`, `GetDriveList`, `GetKeyboardList`, `GetMemoryList`, `GetMouseList`, `GetNetworkAdapterList` in macOS
 - 110.0.0.1
     - Fixed `GetCpuList` in `Windows` - by [@TekuSP](https://github.com/TekuSP)
 - 110.0.0.0

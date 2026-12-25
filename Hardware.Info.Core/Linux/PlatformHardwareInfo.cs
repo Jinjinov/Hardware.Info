@@ -609,8 +609,12 @@ namespace Hardware.Info.Linux
                 }
             }
 
-            // lshw has values /sys/block doesn't, such as the SATA serial number and vendor, when the app runs as root.
-            List<Drive> lshwDriveList = GetLshwDriveList(out Dictionary<Drive, List<string>> lshwLogicalNames);
+            // lshw has values /sys/block doesn't, such as the vendor of SATA disks, but only for root. For other users it would only cost time.
+            List<Drive> lshwDriveList = new List<Drive>();
+            Dictionary<Drive, List<string>> lshwLogicalNames = new Dictionary<Drive, List<string>>();
+
+            if (driveList.Count == 0 || IsRoot())
+                lshwDriveList = GetLshwDriveList(out lshwLogicalNames);
 
             foreach (Drive drive in driveList)
             {
@@ -977,6 +981,17 @@ namespace Hardware.Info.Linux
         private ulong ReadUInt64FromFile(string path)
         {
             return ulong.TryParse(TryReadTextFromFile(path), out ulong value) ? value : 0;
+        }
+
+        /// <summary>
+        /// Whether the effective user is root: the second ID in <c>Uid: real effective saved filesystem</c> of <c>/proc/self/status</c>.
+        /// </summary>
+        private bool IsRoot()
+        {
+            string uid = TryReadLinesFromFile("/proc/self/status").FirstOrDefault(line => line.StartsWith("Uid:", StringComparison.Ordinal)) ?? string.Empty;
+            string[] ids = uid.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+
+            return ids.Length > 2 && ids[2] == "0";
         }
 
         private List<Drive> GetLshwDriveList(out Dictionary<Drive, List<string>> logicalNames)
@@ -1430,25 +1445,28 @@ namespace Hardware.Info.Linux
             return mouseList;
         }
 
-        private List<NetworkAdapter> GetNetworkAdapters()
+        private List<NetworkAdapter> GetNetworkAdapters(bool includeNetworkAdapterConfiguration)
         {
             List<NetworkAdapter> networkAdapterList = new List<NetworkAdapter>();
 
-            string[] route = TryReadLinesFromFile("/proc/net/route");
+            string[] route = includeNetworkAdapterConfiguration ? TryReadLinesFromFile("/proc/net/route") : Array.Empty<string>();
 
             // NetworkInterface uses getifaddrs, which lists every address, also those without a matching route and extra addresses on one interface.
             Dictionary<string, NetworkInterface> networkInterfaceByName = new Dictionary<string, NetworkInterface>(StringComparer.Ordinal);
 
-            try
+            if (includeNetworkAdapterConfiguration)
             {
-                foreach (NetworkInterface networkInterface in NetworkInterface.GetAllNetworkInterfaces())
+                try
                 {
-                    networkInterfaceByName[networkInterface.Name] = networkInterface;
+                    foreach (NetworkInterface networkInterface in NetworkInterface.GetAllNetworkInterfaces())
+                    {
+                        networkInterfaceByName[networkInterface.Name] = networkInterface;
+                    }
                 }
-            }
-            catch (NetworkInformationException ex)
-            {
-                _logger.LogDebug(ex, "Failed to get network interfaces");
+                catch (NetworkInformationException ex)
+                {
+                    _logger.LogDebug(ex, "Failed to get network interfaces");
+                }
             }
 
             Dictionary<string, PciDevice>? pciDeviceBySlot = null;
@@ -1645,7 +1663,7 @@ namespace Hardware.Info.Linux
 
         public override List<NetworkAdapter> GetNetworkAdapterList(bool includeBytesPersec = true, bool includeNetworkAdapterConfiguration = true, int millisecondsDelayBetweenTwoMeasurements = 1000)
         {
-            List<NetworkAdapter> networkAdapterList = GetNetworkAdapters();
+            List<NetworkAdapter> networkAdapterList = GetNetworkAdapters(includeNetworkAdapterConfiguration);
 
             if (includeBytesPersec)
             {

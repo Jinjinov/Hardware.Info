@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -533,10 +534,12 @@ namespace Hardware.Info.Mac
                 }
 
                 var snapshot1 = ParseNetstatIb(ReadProcessOutput("netstat", "-ib"));
+                Stopwatch stopwatch = Stopwatch.StartNew();
                 Thread.Sleep(millisecondsDelayBetweenTwoMeasurements);
                 var snapshot2 = ParseNetstatIb(ReadProcessOutput("netstat", "-ib"));
 
-                double seconds = millisecondsDelayBetweenTwoMeasurements / 1000.0;
+                // netstat takes time too, so the time between the two measurements is longer than the delay.
+                double seconds = stopwatch.Elapsed.TotalSeconds;
 
                 foreach (KeyValuePair<string, (ulong ibytes, ulong obytes)> kv in snapshot2)
                 {

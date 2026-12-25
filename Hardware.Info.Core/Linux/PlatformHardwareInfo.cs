@@ -2022,6 +2022,10 @@ namespace Hardware.Info.Linux
                 }
 
                 gpuBySlot.Value.AdapterRAM = vram;
+
+                // NVIDIA's driver has a version of its own. The other drivers are part of the kernel and have none.
+                if (Path.GetFileName(Sysfs.RealPath($"/sys/bus/pci/devices/{gpuBySlot.Key}/driver")) == "nvidia")
+                    gpuBySlot.Value.DriverVersion = TryReadTextFromFile("/sys/module/nvidia/version");
             }
 
             if (refreshMonitorList && videoControllerList.Count > 0)

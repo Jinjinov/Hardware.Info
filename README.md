@@ -307,7 +307,7 @@ When `refreshMonitorList` is `false` `VideoController.MonitorList` is empty and 
 - 110.0.1.0
     - Added `CurrentHorizontalResolution`, `CurrentVerticalResolution`, `CurrentRefreshRate` in `Monitor` in Windows
     - Added more `MemoryStatus`, `Battery`, `BIOS`, `CPU`, `Drive`, `Keyboard`, `Memory`, `Mouse`, `NetworkAdapter`, `Printer`, `SoundDevice`, `VideoController` info in Linux
-    - Added more `MemoryStatus`, `Battery`, `BIOS`, `CPU`, `Drive`, `Memory`, `Monitor`, `NetworkAdapter`, `VideoController` info in macOS
+    - Added more `MemoryStatus`, `Battery`, `BIOS`, `CPU`, `Drive`, `Memory`, `Monitor`, `NetworkAdapter`, `Printer`, `VideoController` info in macOS
     - Fixed `GetBatteryList` in Windows
     - Fixed `GetBatteryList`, `GetCpuList`, `GetDriveList`, `GetKeyboardList`, `GetMouseList`, `GetNetworkAdapterList`, `GetVideoControllerList` in Linux
     - Fixed `GetBatteryList`, `GetDriveList`, `GetKeyboardList`, `GetMemoryList`, `GetMouseList` in macOS

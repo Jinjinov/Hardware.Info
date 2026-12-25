@@ -54,7 +54,12 @@ namespace Hardware.Info
                             options[name] = PtrToString(option.Value);
                     }
 
-                    printerList.Add(ToPrinter(PtrToString(dest.Name), PtrToString(dest.Instance), dest.IsDefault != 0, options));
+                    Printer printer = ToPrinter(PtrToString(dest.Name), PtrToString(dest.Instance), dest.IsDefault != 0, options);
+
+                    if (options.TryGetValue("printer-uri-supported", out string? printerUri) && printerUri.Length > 0)
+                        SetResolution(macOS, printer, printerUri);
+
+                    printerList.Add(printer);
 
                     if (deviceUris != null && options.TryGetValue("device-uri", out string? deviceUri) && deviceUri.Length > 0)
                         deviceUris.Add(deviceUri);
@@ -75,6 +80,75 @@ namespace Hardware.Info
             }
 
             return printerList;
+        }
+
+        private const int IPP_OP_GET_PRINTER_ATTRIBUTES = 0x000B;
+        private const int IPP_TAG_OPERATION = 0x01;
+        private const int IPP_TAG_RESOLUTION = 0x32;
+        private const int IPP_TAG_KEYWORD = 0x44;
+        private const int IPP_TAG_URI = 0x45;
+        private const int IPP_RES_PER_CM = 4;
+
+        /// <summary>
+        /// Asks the CUPS server for the default resolution of a printer, the IPP attribute <c>printer-resolution-default</c>.
+        /// It stays 0 if the printer has none.
+        /// </summary>
+        private static void SetResolution(bool macOS, Printer printer, string printerUri)
+        {
+            const string attributeName = "printer-resolution-default";
+
+            try
+            {
+                IntPtr request = macOS ? CupsMac.ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES) : CupsLinux.ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
+
+                AddString(IPP_TAG_URI, "printer-uri", printerUri);
+                AddString(IPP_TAG_KEYWORD, "requested-attributes", attributeName);
+
+                // Frees the request. Without a connection, it uses the default server, as cupsGetDests does.
+                IntPtr response = macOS ? CupsMac.cupsDoRequest(IntPtr.Zero, request, "/") : CupsLinux.cupsDoRequest(IntPtr.Zero, request, "/");
+
+                if (response == IntPtr.Zero)
+                    return;
+
+                IntPtr attribute = macOS
+                    ? CupsMac.ippFindAttribute(response, attributeName, IPP_TAG_RESOLUTION)
+                    : CupsLinux.ippFindAttribute(response, attributeName, IPP_TAG_RESOLUTION);
+
+                if (attribute != IntPtr.Zero)
+                {
+                    int x = macOS
+                        ? CupsMac.ippGetResolution(attribute, 0, out int y, out int units)
+                        : CupsLinux.ippGetResolution(attribute, 0, out y, out units);
+
+                    printer.HorizontalResolution = ToDotsPerInch(x, units);
+                    printer.VerticalResolution = ToDotsPerInch(y, units);
+                }
+
+                if (macOS)
+                    CupsMac.ippDelete(response);
+                else
+                    CupsLinux.ippDelete(response);
+
+                void AddString(int valueTag, string name, string value)
+                {
+                    if (macOS)
+                        CupsMac.ippAddString(request, IPP_TAG_OPERATION, valueTag, name, null, value);
+                    else
+                        CupsLinux.ippAddString(request, IPP_TAG_OPERATION, valueTag, name, null, value);
+                }
+            }
+            catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException)
+            {
+                // ippGetResolution and the request functions are there since CUPS 1.6.
+            }
+        }
+
+        private static uint ToDotsPerInch(int resolution, int units)
+        {
+            if (resolution <= 0)
+                return 0;
+
+            return units == IPP_RES_PER_CM ? (uint)Math.Round(resolution * 2.54) : (uint)resolution;
         }
 
         /// <summary>
@@ -176,6 +250,24 @@ namespace Hardware.Info
 
             [DllImport("libcups.so.2")]
             public static extern void cupsFreeDests(int numDests, IntPtr dests);
+
+            [DllImport("libcups.so.2")]
+            public static extern IntPtr ippNewRequest(int operation);
+
+            [DllImport("libcups.so.2")]
+            public static extern IntPtr ippAddString(IntPtr ipp, int group, int valueTag, string name, string? language, string value);
+
+            [DllImport("libcups.so.2")]
+            public static extern IntPtr cupsDoRequest(IntPtr http, IntPtr request, string resource);
+
+            [DllImport("libcups.so.2")]
+            public static extern IntPtr ippFindAttribute(IntPtr ipp, string name, int valueTag);
+
+            [DllImport("libcups.so.2")]
+            public static extern int ippGetResolution(IntPtr attribute, int element, out int yResolution, out int units);
+
+            [DllImport("libcups.so.2")]
+            public static extern void ippDelete(IntPtr ipp);
         }
 
         private static class CupsMac
@@ -185,6 +277,24 @@ namespace Hardware.Info
 
             [DllImport("/usr/lib/libcups.2.dylib")]
             public static extern void cupsFreeDests(int numDests, IntPtr dests);
+
+            [DllImport("/usr/lib/libcups.2.dylib")]
+            public static extern IntPtr ippNewRequest(int operation);
+
+            [DllImport("/usr/lib/libcups.2.dylib")]
+            public static extern IntPtr ippAddString(IntPtr ipp, int group, int valueTag, string name, string? language, string value);
+
+            [DllImport("/usr/lib/libcups.2.dylib")]
+            public static extern IntPtr cupsDoRequest(IntPtr http, IntPtr request, string resource);
+
+            [DllImport("/usr/lib/libcups.2.dylib")]
+            public static extern IntPtr ippFindAttribute(IntPtr ipp, string name, int valueTag);
+
+            [DllImport("/usr/lib/libcups.2.dylib")]
+            public static extern int ippGetResolution(IntPtr attribute, int element, out int yResolution, out int units);
+
+            [DllImport("/usr/lib/libcups.2.dylib")]
+            public static extern void ippDelete(IntPtr ipp);
         }
     }
 }
